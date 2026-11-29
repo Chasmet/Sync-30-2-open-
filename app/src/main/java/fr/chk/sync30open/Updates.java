@@ -101,6 +101,7 @@ final class Updates {
   try{
    long declared=-1;String content=conn.getHeaderField("Content-Length");if(content!=null)try{declared=Long.parseLong(content);}catch(NumberFormatException ignored){}
    if(declared>maximum)throw new IOException("Téléchargement trop volumineux");
+   if(declared>0&&target.getParentFile().getUsableSpace()<declared+128L*1024*1024)throw new IOException("Espace libre insuffisant pour la mise à jour");
    try(InputStream in=new BufferedInputStream(conn.getInputStream());OutputStream out=new BufferedOutputStream(new FileOutputStream(part))){
     byte[] buf=new byte[65536];long received=0;int n,old=-2;
     while((n=in.read(buf))!=-1){
@@ -115,7 +116,8 @@ final class Updates {
  }
  static File apk(Context c,Release release,AtomicBoolean cancel,Progress progress)throws Exception{
   File f=new File(c.getCacheDir(),"updates/sync30-"+release.code+".apk");
-  download(c,release.apk,release.sha,f,1024L*1024*1024,cancel,progress);
+  // Complete offline APK includes neural weights and can approach the release asset limit.
+  download(c,release.apk,release.sha,f,2_000_000_000L,cancel,progress);
   try{verifyApk(c,f,release.code);return f;}catch(Exception e){f.delete();throw e;}
  }
  @SuppressWarnings("deprecation")
