@@ -9,6 +9,7 @@ import android.os.PowerManager;
 import com.google.android.gms.tasks.Tasks;
 import com.google.mlkit.vision.common.InputImage;
 import com.google.mlkit.vision.face.Face;
+import com.google.mlkit.vision.face.FaceLandmark;
 import com.google.mlkit.vision.face.FaceDetection;
 import com.google.mlkit.vision.face.FaceDetector;
 import com.google.mlkit.vision.face.FaceDetectorOptions;
@@ -209,7 +210,20 @@ final class MediaPipeline {
    if(nv==0||na==0)throw new IOException("Export sans vidéo ou audio");
   }finally{vx.release();ax.release();if(m!=null){try{if(started)m.stop();}finally{m.release();}}}
  }
- private static Rect cropRect(Rect r,int w,int h){
+ private static Rect cropRect(Face face,int w,int h){
+  Rect r=face.getBoundingBox();
+  Rect fallback=cropRect(r,w,h);
+  // Align the masked lower half to the nose instead of the centre of a detector box.
+  // ML Kit landmarks are local and bundled; fallback is used for an occluded nose.
+  FaceLandmark nose=face.getLandmark(FaceLandmark.NOSE_BASE);
+  if(nose==null)return fallback;
+  float mid=nose.getPosition().y;
+  int bottom=fallback.bottom;
+  int top=Math.max(0,Math.round(2*mid-bottom));
+  if(top>=bottom-64||top<r.top-r.height()/3||top>r.top+r.height()/3)return fallback;
+  return new Rect(fallback.left,top,fallback.right,bottom);
+ }
+ static Rect cropRect(Rect r,int w,int h){
   int margin=Math.round(r.width()*0.06f),bottom=Math.round(r.height()*0.08f);
   return new Rect(Math.max(0,r.left-margin),Math.max(0,r.top),Math.min(w,r.right+margin),Math.min(h,r.bottom+bottom));
  }
@@ -221,7 +235,7 @@ final class MediaPipeline {
   File finalFile=new File(exportDir,(preview?"Apercu-":"Sync30-")+System.currentTimeMillis()+".mp4");
   File partial=new File(temp,"result.mp4"),videoOnly=new File(temp,"video.mp4"),audioOnly=new File(temp,"audio.mp4");
   MediaMetadataRetriever retriever=new MediaMetadataRetriever();
-  FaceDetector detector=FaceDetection.getClient(new FaceDetectorOptions.Builder().setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST).setMinFaceSize(0.15f).build());
+  FaceDetector detector=FaceDetection.getClient(new FaceDetectorOptions.Builder().setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST).setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL).setMinFaceSize(0.15f).build());
   PowerManager.WakeLock lock=((PowerManager)context.getSystemService(Context.POWER_SERVICE)).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"Sync30:render");
   try{
    lock.acquire(45*60*1000L);thermal(cancel);progress.report(2,"Décodage audio local");
@@ -247,7 +261,7 @@ final class MediaPipeline {
      try{
       List<Face> faces=Tasks.await(detector.process(InputImage.fromBitmap(frame,0)),10,TimeUnit.SECONDS);
       if(faces.size()!=1)throw new IOException("Un seul visage bien visible requis, image "+i);
-      Rect box=cropRect(faces.get(0).getBoundingBox(),w,h);
+      Rect box=cropRect(faces.get(0),w,h);
       if(box.width()<64||box.height()<64)throw new IOException("Visage trop petit");
       if(old!=null&&Rect.intersects(old,box)){
        box=new Rect((old.left+2*box.left)/3,(old.top+2*box.top)/3,(old.right+2*box.right)/3,(old.bottom+2*box.bottom)/3);
