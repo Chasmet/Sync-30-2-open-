@@ -32,6 +32,8 @@ final class ModelComponents {
   File chunk = new File(stage,"download.chunk");
   // Discard only an unfinished chunk; completed verified modules survive retries.
   if(chunk.exists()&&!chunk.delete())throw new IOException("Impossible de nettoyer le composant temporaire");
+  File partialChunk=new File(stage,"download.chunk.part");
+  if(partialChunk.exists()&&!partialChunk.delete())throw new IOException("Impossible de nettoyer le téléchargement interrompu");
   for (Iterator<String> names=hashes.keys();names.hasNext();) {
    String name=names.next(), expected=hashes.getString(name);
    if (!ModelStore.allowed(name) || name.equals("manifest.json") || !expected.matches("[0-9a-f]{64}"))
