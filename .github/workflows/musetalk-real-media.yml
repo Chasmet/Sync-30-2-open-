@@ -1,0 +1,56 @@
+name: MuseTalk real-media validation
+on:
+  push:
+    branches: [android-development]
+    paths: ['.github/workflows/musetalk-real-media.yml','tools/test_real_media.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: musetalk-real-media
+  cancel-in-progress: true
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      OMP_NUM_THREADS: '4'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install numpy==1.26.4 onnxruntime==1.20.1 opencv-python-headless==4.10.0.84
+      - uses: actions/download-artifact@v4
+        with:
+          name: musetalk-reference-unvalidated
+          run-id: 46243505875
+          github-token: ${{ github.token }}
+          path: reference
+      - name: Verify and extract original converted weights
+        run: |
+          cd reference
+          sha256sum -c musetalk-reference.zip.sha256
+          python -m zipfile -e musetalk-reference.zip model
+          rm musetalk-reference.zip
+      - name: Download public upstream test media
+        run: |
+          mkdir -p fixtures
+          curl --fail --location --retry 3 https://raw.githubusercontent.com/TMElyralab/MuseTalk/main/data/video/yongen.mp4 -o fixtures/video.mp4
+          curl --fail --location --retry 3 https://raw.githubusercontent.com/TMElyralab/MuseTalk/main/data/audio/eng.wav -o fixtures/audio.wav
+          sha256sum fixtures/* | tee fixtures/checksums.txt
+          ffprobe -v error fixtures/video.mp4
+          ffprobe -v error fixtures/audio.wav
+      - name: Run real three-second neural video
+        run: |
+          python tools/test_real_media.py --model reference/model --video fixtures/video.mp4 --audio fixtures/audio.wav --output evidence --seconds 3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: musetalk-real-media-validation
+          path: |
+            evidence/sync30-real-media.mp4
+            evidence/source.mp4
+            evidence/report.json
+            fixtures/checksums.txt
+          if-no-files-found: error
