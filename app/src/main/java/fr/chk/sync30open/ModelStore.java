@@ -46,6 +46,7 @@ final class ModelStore {
  }
  synchronized void deleteAll()throws IOException{
   remove(active());remove(previous());remove(swap());
+  File[] staging=root.listFiles();if(staging!=null)for(File f:staging)if(f.getName().startsWith("download-stage-")){remove(f);if(f.exists())throw new IOException("Suppression du téléchargement incomplète");}
   if(active().exists()||previous().exists()||swap().exists())throw new IOException("Suppression incomplète");
  }
  String version(){
@@ -118,12 +119,18 @@ final class ModelStore {
  synchronized void installComponents(Updates.ModelRelease release,AtomicBoolean cancel,Updates.Progress progress)throws Exception{
   recover();
   if(swap().exists())throw new IOException("Récupération du moteur incomplète");
-  File stage=new File(root,"stage-"+UUID.randomUUID());
-  if(!stage.mkdirs())throw new IOException("Stockage inaccessible");
-  try{
-   ModelComponents.fetch(context,release,stage,active(),cancel,progress);
-   activate(stage,cancel);
-  }finally{remove(stage);}
+  if(release.sha==null||!release.sha.matches("[a-fA-F0-9]{64}"))throw new IOException("Empreinte de modèle invalide");
+  // A manifest hash identifies the exact immutable download, not just its version.
+  File stage=new File(root,"download-stage-"+release.sha.toLowerCase(Locale.ROOT));
+  File[] staging=root.listFiles();
+  if(staging!=null)for(File f:staging)if(f.getName().startsWith("download-stage-")&&!f.equals(stage)){
+   remove(f);if(f.exists())throw new IOException("Impossible de nettoyer une ancienne installation interrompue");
+  }
+  if(!stage.isDirectory()&&!stage.mkdirs())throw new IOException("Stockage inaccessible");
+  // On cancellation, keep complete modules for retry. Only successful activation
+  // renames the stage to active. Neither a partial model nor an invalid hash can activate.
+  ModelComponents.fetch(context,release,stage,active(),cancel,progress);
+  activate(stage,cancel);
  }
  private void activate(File stage,AtomicBoolean cancel)throws Exception{
    File backup=previous();
