@@ -54,6 +54,7 @@ public class MainActivity extends Activity {
   if(getIntent().getBooleanExtra("settings",false))page=3;
   draw();
   UpdateWorker.schedule(this,prefs.getBoolean("auto",true),prefs.getBoolean("wifiOnly",true));
+  if(!models.installed()&&models.bundled()&&!prefs.getBoolean("skipBundled",false)){page=2;prepareBundled();}
  }
  @Override protected void onNewIntent(Intent i){super.onNewIntent(i);setIntent(i);if(i.getBooleanExtra("settings",false)&&!busy){page=3;draw();}}
  @Override protected void onResume(){
@@ -227,15 +228,16 @@ public class MainActivity extends Activity {
   LinearLayout hardware=card();hardware.addView(text("Compatibilité matérielle",20,WHITE,true));hardware.addView(text(DeviceProfile.describe(this),14,MUTED,false));
   LinearLayout n=card();n.addView(text("NanoAvatar",20,WHITE,true));n.addView(text("Poids labiaux sous licence CC BY-NC 4.0. Le générateur compatible avec cet appareil reste indisponible.",14,MUTED,false));
   LinearLayout m=card();m.addView(text("MuseTalk 1.5",20,WHITE,true));
-  m.addView(text("Version : "+models.version()+"\nTaille installée : "+DeviceProfile.gib(models.activeBytes())+" Gio\nExécution neuronale ONNX locale. Paquet séparé de l'APK.",14,MUTED,false));
+  m.addView(text("Version : "+models.version()+"\nTaille installée : "+DeviceProfile.gib(models.activeBytes())+" Gio\n"+(models.bundled()?"Moteur fourni dans cet APK, préparation sans Internet.":"Moteur disponible en téléchargement intégré."),14,MUTED,false));
+  if(!models.installed()&&models.bundled())addButton(m,"Préparer le moteur inclus (hors ligne)",true,()->prepareBundled());
   addButton(m,"Importer un modèle depuis un ZIP",false,()->{
-   if(busy)return;new AlertDialog.Builder(this).setTitle("Installer un modèle").setMessage("Importer uniquement un paquet de confiance. Vérification SHA-256 interne et chargement ONNX avant activation. Les poids ne sont pas fournis dans l'APK.").setNegativeButton("Annuler",null).setPositiveButton("Choisir",(d,w)->pick(PICK_MODEL,"application/zip")).show();
+   if(busy)return;new AlertDialog.Builder(this).setTitle("Installer un modèle").setMessage("Importer uniquement un paquet de confiance. Vérification SHA-256 interne et chargement ONNX avant activation. Le paquet sélectionné doit être compatible avec Sync 30 Open.").setNegativeButton("Annuler",null).setPositiveButton("Choisir",(d,w)->pick(PICK_MODEL,"application/zip")).show();
   });
   addButton(m,models.installed()?"Vérifier les mises à jour du modèle":"Télécharger MuseTalk",true,()->checkModel());
   if(models.hasPrevious())addButton(m,"Restaurer le modèle précédent",false,()->{
    if(!busy)new AlertDialog.Builder(this).setTitle("Restaurer MuseTalk ?").setMessage("La version précédente sera vérifiée avant activation. Les projets et exports restent intacts.").setNegativeButton("Annuler",null).setPositiveButton("Restaurer",(d,w)->runTask("Vérification du modèle précédent",()->{models.rollback();report(100,"Modèle précédent restauré");},()->page=2)).show();
   });
-  if(models.installed()||models.hasPrevious())addButton(m,"Supprimer le moteur installé",false,()->new AlertDialog.Builder(this).setTitle("Supprimer MuseTalk ?").setMessage("Les deux versions du moteur seront supprimées. Les vidéos et projets sont conservés.").setNegativeButton("Annuler",null).setPositiveButton("Supprimer",(d,w)->{if(!busy)runTask("Suppression du moteur",()->{models.deleteAll();report(100,"Modèles supprimés");},()->page=2);}).show());
+  if(models.installed()||models.hasPrevious())addButton(m,"Supprimer le moteur installé",false,()->new AlertDialog.Builder(this).setTitle("Supprimer MuseTalk ?").setMessage("Les deux versions du moteur seront supprimées. Les vidéos et projets sont conservés.").setNegativeButton("Annuler",null).setPositiveButton("Supprimer",(d,w)->{if(!busy)runTask("Suppression du moteur",()->{models.deleteAll();prefs.edit().putBoolean("skipBundled",true).apply();report(100,"Modèles supprimés");},()->page=2);}).show());
   LinearLayout p=card();statusPanel(p);if(busy)addButton(p,"Annuler le téléchargement",false,()->cancellation.set(true));
  }
  private void settings(){
@@ -314,7 +316,7 @@ public class MainActivity extends Activity {
   if(busy)return;
   if(video==null||audio==null){toast("Choisir la vidéo et l'audio");return;}
   if(!engine.equals("musetalk15")){toast("NanoAvatar non disponible sur ce matériel");return;}
-  if(!models.installed()){toast("Installer d'abord un paquet MuseTalk valide");page=2;draw();return;}
+  if(!models.installed()){page=2;draw();if(models.bundled())prepareBundled();else checkModel();return;}
   ClipSpec spec;try{saveStarts();spec=new ClipSpec(seconds,videoStart,audioStart);}catch(Exception e){toast(e.getMessage());return;}
   final Uri v=video,a=audio;
   runTask("Préparation de l'IA locale",()->{
@@ -323,6 +325,10 @@ public class MainActivity extends Activity {
     .putInt("offset:"+f.getName(),(int)Math.min(Integer.MAX_VALUE,(long)spec.videoStart*1000))
     .putInt("length:"+f.getName(),spec.length(preview)).apply();
   },()->{page=1;toast("MP4 disponible");});
+ }
+ private void prepareBundled(){
+  if(busy||models.installed()||!models.bundled())return;
+  runTask("Préparation locale du moteur inclus",()->{models.installBundled(cancellation,p->report(p,"Préparation hors ligne · "+p+" %"));prefs.edit().putBoolean("skipBundled",false).apply();report(100,"MuseTalk prêt sans téléchargement");},()->page=0);
  }
  private void installModel(Uri uri){runTask("Vérification du paquet IA (peut être volumineux)",()->{models.install(uri,cancellation);report(100,"Paquet installé ; rendu à valider");},()->page=2);}
  private void checkModel(){
