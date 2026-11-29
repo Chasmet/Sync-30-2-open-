@@ -5,7 +5,7 @@ on:
     paths: ['.github/workflows/android-bundled.yml','tools/compact_bundled_model.py']
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
   actions: read
 concurrency:
   group: sync30-full-offline
@@ -14,6 +14,13 @@ jobs:
   bundle:
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SYNC_VERSION_CODE: ${{ github.run_number }}
+      SYNC_VERSION_NAME: 0.2.${{ github.run_number }}
+      SYNC_STORE_PASSWORD: ${{ secrets.SYNC_STORE_PASSWORD }}
+      SYNC_KEY_ALIAS: ${{ secrets.SYNC_KEY_ALIAS }}
+      SYNC_KEY_PASSWORD: ${{ secrets.SYNC_KEY_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -42,14 +49,36 @@ jobs:
           python tools/compact_bundled_model.py --source reference/model --output app/src/main/assets/musetalk
           rm -rf reference/model
       # The candidate must include the new foreground render service and cutaway handling.
+      - name: Restore permanent signing key if configured
+        env:
+          KEYSTORE_BASE64: ${{ secrets.SYNC_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$KEYSTORE_BASE64" && -n "$SYNC_STORE_PASSWORD" && -n "$SYNC_KEY_ALIAS" && -n "$SYNC_KEY_PASSWORD" ]]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/sync30.jks"
+            chmod 600 "$RUNNER_TEMP/sync30.jks"
+            echo "SYNC_KEYSTORE=$RUNNER_TEMP/sync30.jks" >> "$GITHUB_ENV"
+          fi
       - name: Compile full ARM64 APK including actual neural weights
-        run: ./gradlew --no-daemon testDebugUnitTest assembleDebug
+        run: |
+          set -euo pipefail
+          if [[ -n "${SYNC_KEYSTORE:-}" ]]; then
+            ./gradlew --no-daemon testReleaseUnitTest assembleRelease
+            echo 'APK_PATH=app/build/outputs/apk/release/app-release.apk' >> "$GITHUB_ENV"
+          else
+            ./gradlew --no-daemon testDebugUnitTest assembleDebug
+            echo 'APK_PATH=app/build/outputs/apk/debug/app-debug.apk' >> "$GITHUB_ENV"
+          fi
       - name: Verify actual APK signature and bundled model integrity
         run: |
           mkdir -p full
-          cp app/build/outputs/apk/debug/app-debug.apk full/Sync30-Open-complet.apk
+          cp "$APK_PATH" full/Sync30-Open-complet.apk
           cp app/src/main/assets/bundle-report.json full/
-          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs full/Sync30-Open-complet.apk
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs full/Sync30-Open-complet.apk
+          "$ANDROID_HOME/build-tools/34.0.0/zipalign" -c 4 full/Sync30-Open-complet.apk
+          "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging full/Sync30-Open-complet.apk | tee full/package-info.txt
+          grep -F "package: name='fr.chk.sync30open'" full/package-info.txt
+          grep -F "arm64-v8a" full/package-info.txt
           python - <<'PY'
           import hashlib,json,pathlib,zipfile
           p=pathlib.Path("full/Sync30-Open-complet.apk")
@@ -73,5 +102,20 @@ jobs:
           path: full/
           compression-level: 0
           if-no-files-found: error
-      # Deliberately no release publication until offline Android, real device,
-      # licensing notices and permanent signing are validated.
+      - name: Attach direct APK download for explicit fresh-install testing
+        run: |
+          set -euo pipefail
+          # User requested a complete fresh installation after uninstalling the previous debug build.
+          # Do not make this candidate the stable in-app update.
+          mkdir -p notices
+          gh release download musetalk-reference-6bb4822067d180d6 -p notices.tar.gz -p source-revisions.json -D notices
+          tag="android-complet-test-${GITHUB_RUN_NUMBER}"
+          if [[ -n "${SYNC_KEYSTORE:-}" ]]; then
+            signing="Signature CI permanente configurée."
+          else
+            signing="Signature de développement temporaire ; incompatible avec les autres signatures."
+          fi
+          gh release create "$tag" full/Sync30-Open-complet.apk full/Sync30-Open-complet.apk.sha256 full/bundle-report.json full/package-info.txt notices/* --target "$GITHUB_SHA" --prerelease --latest=false --title "Sync 30 Open — APK complet de test $SYNC_VERSION_NAME" --notes "Installation neuve ARM64, MuseTalk intégré, sans ZIP. $signing Validation HONOR 200 et NanoAvatar non terminées. Pas une mise à jour stable."
+          gh release view "$tag" --json assets | jq -e '.assets[] | select(.name == "Sync30-Open-complet.apk" and .size > 1800000000)'
+      - if: always()
+        run: rm -f "$RUNNER_TEMP/sync30.jks"
