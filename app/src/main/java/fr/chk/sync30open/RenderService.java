@@ -87,7 +87,7 @@ public final class RenderService extends Service {
    });
    getSharedPreferences(Updates.PREFS,MODE_PRIVATE).edit().putString("result",result.getName())
     .putString("source:"+result.getName(),v.toString()).putInt("offset:"+result.getName(),(int)Math.min(Integer.MAX_VALUE,(long)spec.videoStart*1000))
-    .putInt("length:"+result.getName(),spec.length(preview)).commit();
+    .putInt("length:"+result.getName(),(int)((MediaPipeline.duration(this,Uri.fromFile(result))+999L)/1000L)).commit();
    message=job.getString("message","MP4 disponible");
   }catch(Exception|LinkageError|OutOfMemoryError e){terminal=cancel.get()?"cancelled":"failed";message=cancel.get()?"Rendu annulé":e.getClass().getSimpleName()+": "+e.getMessage();}
   job.edit().putString("state",terminal).putString("message",message).putInt("percent","done".equals(terminal)?100:0).putString("result",result==null?"":result.getName()).commit();
