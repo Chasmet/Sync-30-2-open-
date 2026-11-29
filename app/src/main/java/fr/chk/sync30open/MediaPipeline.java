@@ -237,7 +237,7 @@ final class MediaPipeline {
   File finalFile=new File(exportDir,(preview?"Apercu-":"Sync30-")+System.currentTimeMillis()+".mp4");
   File partial=new File(temp,"result.mp4"),videoOnly=new File(temp,"video.mp4"),audioOnly=new File(temp,"audio.mp4");
   MediaMetadataRetriever retriever=new MediaMetadataRetriever();
-  FaceDetector detector=FaceDetection.getClient(new FaceDetectorOptions.Builder().setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST).setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL).setMinFaceSize(0.15f).build());
+  FaceDetector detector=FaceDetection.getClient(new FaceDetectorOptions.Builder().setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST).setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL).setMinFaceSize(0.08f).build());
   PowerManager.WakeLock lock=((PowerManager)context.getSystemService(Context.POWER_SERVICE)).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"Sync30:render");
   try{
    lock.acquire(45*60*1000L);thermal(cancel);progress.report(2,"Décodage audio local");
@@ -253,7 +253,9 @@ final class MediaPipeline {
    f.setInteger(MediaFormat.KEY_BIT_RATE,Math.min(8000000,Math.max(1000000,w*h*4)));
    f.setInteger(MediaFormat.KEY_FRAME_RATE,ClipSpec.FPS);f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL,1);
    progress.report(5,"Extraction neuronale de la voix");
-   try(MuseTalk model=new MuseTalk(models,samples,context.getSharedPreferences(Updates.PREFS,0).getBoolean("eco",false)?1:3);Encoder encoder=new Encoder("video/avc",f,videoOnly)){
+   MuseTalk model=null;
+   int processed=0,skipped=0;
+   try(Encoder encoder=new Encoder("video/avc",f,videoOnly)){
     int[] yuvPixels=new int[w*h];
     Rect old=null;
     for(int i=0;i<frames;i++){
@@ -262,36 +264,51 @@ final class MediaPipeline {
      Bitmap scaled=Bitmap.createScaledBitmap(raw,w,h,true);Bitmap frame=scaled.copy(Bitmap.Config.ARGB_8888,true);
      if(scaled!=raw)scaled.recycle();raw.recycle();
      try{
+      // Never abort a music-video montage just because a shot has no suitable face.
       List<Face> faces=Tasks.await(detector.process(InputImage.fromBitmap(frame,0)),10,TimeUnit.SECONDS);
-      if(faces.size()!=1)throw new IOException("Un seul visage bien visible requis, image "+i);
-      Rect box=cropRect(faces.get(0),w,h);
-      if(box.width()<64||box.height()<64)throw new IOException("Visage trop petit");
-      if(old!=null&&Rect.intersects(old,box)){
-       box=new Rect((old.left+2*box.left)/3,(old.top+2*box.top)/3,(old.right+2*box.right)/3,(old.bottom+2*box.bottom)/3);
+      Rect box=null;
+      if(faces.size()==1){
+       Face face=faces.get(0);
+       // A profile, occluded mouth or very small face is not a reliable lip-sync target.
+       if(Math.abs(face.getHeadEulerAngleY())<=35f&&Math.abs(face.getHeadEulerAngleZ())<=40f
+          &&face.getLandmark(FaceLandmark.MOUTH_LEFT)!=null&&face.getLandmark(FaceLandmark.MOUTH_RIGHT)!=null
+          &&face.getLandmark(FaceLandmark.MOUTH_BOTTOM)!=null){
+        Rect candidate=cropRect(face,w,h);
+        if(candidate.width()>=64&&candidate.height()>=64)box=candidate;
+       }
       }
-      old=new Rect(box);
-      Bitmap cut=Bitmap.createBitmap(frame,box.left,box.top,box.width(),box.height());
-      Bitmap crop=Bitmap.createScaledBitmap(cut,256,256,true);
-      Bitmap generated=null;
-      try{
-       generated=model.synthesize(crop,i,frames);
-       new Canvas(frame).drawBitmap(generated,null,box,new Paint(Paint.FILTER_BITMAP_FLAG));
-      }finally{if(generated!=null)generated.recycle();if(crop!=cut)crop.recycle();if(cut!=frame)cut.recycle();}
+      if(box!=null){
+       if(old!=null&&Rect.intersects(old,box)){
+        box=new Rect((old.left+2*box.left)/3,(old.top+2*box.top)/3,(old.right+2*box.right)/3,(old.bottom+2*box.bottom)/3);
+       }
+       old=new Rect(box);
+       if(model==null)model=new MuseTalk(models,samples,context.getSharedPreferences(Updates.PREFS,0).getBoolean("eco",false)?1:3);
+       Bitmap cut=Bitmap.createBitmap(frame,box.left,box.top,box.width(),box.height());
+       Bitmap crop=Bitmap.createScaledBitmap(cut,256,256,true);
+       Bitmap generated=null;
+       try{
+        // Absolute frame index preserves synchronization after cutaways.
+        generated=model.synthesize(crop,i,frames);
+        new Canvas(frame).drawBitmap(generated,null,box,new Paint(Paint.FILTER_BITMAP_FLAG));
+        processed++;
+       }finally{if(generated!=null)generated.recycle();if(crop!=cut)crop.recycle();if(cut!=frame)cut.recycle();}
+      }else{old=null;skipped++;}
       int input=encoder.input(cancel);
       Image img=encoder.codec.getInputImage(input);if(img==null)throw new IOException("Encodeur vidéo flexible non disponible");
       try{writeYuv(img,frame,yuvPixels);}finally{img.close();}
       encoder.codec.queueInputBuffer(input,0,w*h*3/2,spec.pts(i),0);encoder.drain(0);
-      progress.report(8+(int)(82L*(i+1)/frames),"IA MuseTalk : "+(i+1)+"/"+frames+" images");
+      progress.report(8+(int)(82L*(i+1)/frames),"Images "+(i+1)+"/"+frames+" · IA "+processed+" · originales "+skipped);
      }finally{frame.recycle();}
     }
     encoder.finish(seconds*1000000L,cancel);
-   }
+   }finally{if(model!=null)model.close();}
+   if(processed==0)throw new IOException("Aucun visage exploitable dans le passage sélectionné. Aucun rendu IA publié.");
    progress.report(93,"Encodage de la bande sonore");
    audioEncode(pcm,audioOnly,cancel);
    progress.report(97,"Assemblage MP4");combine(videoOnly,audioOnly,partial,seconds*1000000L,cancel);
    // Publish only after both streams and complete render succeeded.
    if(!partial.renameTo(finalFile)){try(InputStream in=new FileInputStream(partial);OutputStream out=new FileOutputStream(finalFile)){byte[] b=new byte[65536];int n;while((n=in.read(b))!=-1){guard(cancel);out.write(b,0,n);}}}
-   progress.report(100,"Synchronisation terminée");return finalFile;
+   progress.report(100,"Terminé · "+processed+" images IA · "+skipped+" images originales");return finalFile;
   }catch(Exception e){finalFile.delete();throw e;}
   finally{if(lock.isHeld())lock.release();detector.close();retriever.release();ModelStore.remove(temp);}
  }
