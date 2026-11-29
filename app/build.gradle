@@ -1,0 +1,36 @@
+plugins { id 'com.android.application' }
+android {
+ namespace 'fr.chk.sync30open'
+ compileSdk 34
+ defaultConfig {
+  applicationId 'fr.chk.sync30open'
+  minSdk 21
+  targetSdk 34
+  versionCode (System.getenv('SYNC_VERSION_CODE') ?: '1').toInteger()
+  versionName (System.getenv('SYNC_VERSION_NAME') ?: '0.1.0')
+  testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+  ndk { abiFilters 'arm64-v8a' }
+ }
+ buildFeatures { buildConfig true }
+ compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
+ signingConfigs {
+  release {
+   if (System.getenv('SYNC_KEYSTORE')) {
+    storeFile file(System.getenv('SYNC_KEYSTORE'))
+    storePassword System.getenv('SYNC_STORE_PASSWORD')
+    keyAlias System.getenv('SYNC_KEY_ALIAS')
+    keyPassword System.getenv('SYNC_KEY_PASSWORD')
+   }
+  }
+ }
+ buildTypes { release { minifyEnabled false; signingConfig signingConfigs.release } }
+ packaging { jniLibs { useLegacyPackaging true } }
+}
+dependencies {
+ implementation 'androidx.core:core:1.12.0'
+ implementation 'androidx.work:work-runtime:2.9.0'
+ implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.20.0'
+ implementation 'com.google.mlkit:face-detection:16.1.5'
+ implementation 'com.github.wendykierp:JTransforms:3.1'
+ testImplementation 'junit:junit:4.13.2'
+}

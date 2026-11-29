@@ -1,0 +1,9 @@
+.gradle/
+local.properties
+**/build/
+*.jks
+*.keystore
+*.onnx
+*.onnx.data
+*.zip
+__pycache__/
