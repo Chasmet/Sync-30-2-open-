@@ -46,7 +46,7 @@ final class ModelStore {
  }
  synchronized void deleteAll()throws IOException{
   remove(active());remove(previous());remove(swap());
-  File[] staging=root.listFiles();if(staging!=null)for(File f:staging)if(f.getName().startsWith("download-stage-")){remove(f);if(f.exists())throw new IOException("Suppression du téléchargement incomplète");}
+  File[] staging=root.listFiles();if(staging!=null)for(File f:staging)if(f.getName().startsWith("download-stage-")||f.getName().equals("bundle-stage")){remove(f);if(f.exists())throw new IOException("Suppression du téléchargement incomplète");}
   if(active().exists()||previous().exists()||swap().exists())throw new IOException("Suppression incomplète");
  }
  String version(){
@@ -131,6 +131,51 @@ final class ModelStore {
   // renames the stage to active. Neither a partial model nor an invalid hash can activate.
   ModelComponents.fetch(context,release,stage,active(),cancel,progress);
   activate(stage,cancel);
+ }
+ static final String BUNDLE="musetalk";
+ boolean bundled(){
+  try(InputStream in=context.getAssets().open(BUNDLE+"/manifest.json")){return in.read()!=-1;}catch(IOException e){return false;}
+ }
+ synchronized void installBundled(AtomicBoolean cancel,Updates.Progress progress)throws Exception{
+  if(installed())return;
+  recover();
+  if(swap().exists())throw new IOException("Récupération du moteur incomplète");
+  File stage=new File(root,"bundle-stage");
+  if(!stage.isDirectory()&&!stage.mkdirs())throw new IOException("Stockage inaccessible");
+  try{
+   byte[] buffer=new byte[65536];
+   File mf=new File(stage,"manifest.json");
+   try(InputStream in=context.getAssets().open(BUNDLE+"/manifest.json");OutputStream out=new FileOutputStream(mf)){
+    int n,total=0;while((n=in.read(buffer))!=-1){MediaPipeline.guard(cancel);total+=n;if(total>65536)throw new IOException("Manifeste intégré trop grand");out.write(buffer,0,n);}
+   }
+   JSONObject index=manifest(stage),members=index.getJSONObject("files"),sizes=index.getJSONObject("sizes");
+   if(index.getInt("schema")!=1||!"musetalk15".equals(index.getString("engine"))||members.length()>30||sizes.length()!=members.length())throw new IOException("Manifeste intégré invalide");
+   long total=0,done=0;
+   for(Iterator<String> it=members.keys();it.hasNext();){
+    String name=it.next();long size=sizes.getLong(name);
+    if(!allowed(name)||"manifest.json".equals(name)||size<=0||size>MAX_BYTES-total||!members.getString(name).matches("[0-9a-f]{64}"))throw new IOException("Module intégré invalide");
+    total+=size;
+   }
+   for(Iterator<String> it=members.keys();it.hasNext();){
+    MediaPipeline.guard(cancel);
+    String name=it.next(),hash=members.getString(name);long size=sizes.getLong(name);
+    File dest=new File(stage,name);
+    if(dest.isFile()&&dest.length()==size&&sha(dest).equals(hash)){done+=size;progress.update((int)(done*95/total));continue;}
+    if(dest.exists()&&!dest.delete())throw new IOException("Impossible de remplacer un module incomplet");
+    if(stage.getUsableSpace()<size+128L*1024*1024)throw new IOException("Stockage insuffisant pour le moteur intégré");
+    long copied=0;
+    try(InputStream in=context.getAssets().open(BUNDLE+"/"+name);OutputStream out=new BufferedOutputStream(new FileOutputStream(dest))){
+     int n;while((n=in.read(buffer))!=-1){MediaPipeline.guard(cancel);copied+=n;if(copied>size)throw new IOException("Taille du module intégré incorrecte");out.write(buffer,0,n);progress.update((int)((done+copied)*95/total));}
+    }
+    if(copied!=size||!sha(dest).equals(hash)){dest.delete();throw new IOException("Intégrité du module intégré incorrecte: "+name);}
+    done+=size;
+   }
+   // Remove stale files left by an earlier bundled version; validate every member.
+   File[] entries=stage.listFiles();if(entries!=null)for(File f:entries)if(!f.getName().equals("manifest.json")&&!members.has(f.getName()))remove(f);
+   activate(stage,cancel);
+  }finally{
+   // Keep complete files for a retry if the local preparation was interrupted.
+  }
  }
  private void activate(File stage,AtomicBoolean cancel)throws Exception{
    File backup=previous();
