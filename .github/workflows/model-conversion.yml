@@ -1,0 +1,45 @@
+name: MuseTalk local FP16 conversion
+on:
+  push:
+    branches: [musetalk-fp16]
+    paths: ['tools/export_musetalk.py', 'tools/download_musetalk.py', '.github/workflows/model-conversion.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: musetalk-fp16-conversion
+  cancel-in-progress: false
+jobs:
+  convert:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      HF_HUB_DISABLE_XET: '1'
+      HF_HUB_ETAG_TIMEOUT: '60'
+      HF_HUB_DOWNLOAD_TIMEOUT: '120'
+      OMP_NUM_THREADS: '4'
+      MKL_NUM_THREADS: '4'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install conversion dependencies
+        run: |
+          python -m pip install --no-cache-dir torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install --no-cache-dir numpy==1.26.4 transformers==4.48.3 diffusers==0.32.2 onnx==1.17.0 onnxruntime==1.20.1 safetensors==0.5.3 huggingface_hub==0.28.1
+      - name: Download upstream pretrained weights
+        run: python tools/download_musetalk.py "$RUNNER_TEMP/original"
+      - name: Export FP16 candidate and compare with PyTorch reference
+        run: |
+          python tools/export_musetalk.py --models "$RUNNER_TEMP/original" --output "$RUNNER_TEMP/musetalk-0.2.0" --version 0.2.0
+      - name: Archive numerical evidence only
+        uses: actions/upload-artifact@v4
+        with:
+          name: musetalk-conversion-evidence
+          path: |
+            ${{ runner.temp }}/musetalk-0.2.0.report.json
+            ${{ runner.temp }}/original/provenance.json
+          if-no-files-found: error
+      # Model distribution remains disabled until provenance, license, device and
+      # real-video validation are complete. No automatic stable release here.
