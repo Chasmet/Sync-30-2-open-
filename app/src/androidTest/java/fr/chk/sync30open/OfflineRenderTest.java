@@ -21,7 +21,7 @@ public class OfflineRenderTest {
   Context context=InstrumentationRegistry.getInstrumentation().getTargetContext();
   ConnectivityManager net=(ConnectivityManager)context.getSystemService(Context.CONNECTIVITY_SERVICE);
   assertNull("Network must already be disconnected",net.getActiveNetwork());
-  File dir=new File(context.getExternalFilesDir(null),"validation");
+  File dir=new File(context.getFilesDir(),"validation");
   ModelStore store=new ModelStore(context);
   AtomicBoolean cancel=new AtomicBoolean();
   int seconds=Integer.parseInt(InstrumentationRegistry.getArguments().getString("seconds","5"));

@@ -5,13 +5,14 @@ import android.graphics.*;
 import java.io.*;
 import java.nio.*;
 import java.util.*;
-import org.jtransforms.fft.FloatFFT_1D;
 
 /** Local inference only, using real exported Whisper / MuseTalk / VAE weights. */
 final class MuseTalk implements AutoCloseable {
  private static final OrtEnvironment ENV=OrtEnvironment.getEnvironment();
  private OrtSession encoder,predictor,decoder;
  private float[] hidden;
+ private final int[] pixels=new int[256*256];
+ private final float[] image=new float[3*256*256],prompt=new float[50*384];
  private static OrtSession open(File f,int threads)throws OrtException {
   try(OrtSession.SessionOptions opt=new OrtSession.SessionOptions()){
    opt.setIntraOpNumThreads(threads);opt.setInterOpNumThreads(1);
@@ -41,7 +42,7 @@ final class MuseTalk implements AutoCloseable {
  }
  MuseTalk(File dir,float[] audio,int threads)throws Exception{
   try{
-   float[] mel=mel(audio,new File(dir,"mel.bin"));
+   float[] mel=WhisperMel.compute(audio,new File(dir,"mel.bin"));
    try(OrtSession whisper=open(new File(dir,"audio.onnx"),threads)){
     hidden=run(whisper,new String[]{"mel"},new float[][]{mel},new long[][]{{1,80,3000}},1500*5*384);
    }
@@ -62,37 +63,11 @@ final class MuseTalk implements AutoCloseable {
    }
   }finally{for(OnnxTensor tensor:inputs.values())tensor.close();}
  }
- private static float[] mel(float[] pcm,File filtersFile)throws Exception{
-  byte[] raw=new byte[201*80*4];
-  try(DataInputStream in=new DataInputStream(new FileInputStream(filtersFile))){in.readFully(raw);}
-  float[] filters=new float[201*80];ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(filters);
-  float[] padded=new float[480000];System.arraycopy(pcm,0,padded,0,Math.min(pcm.length,padded.length));
-  float[] logmel=new float[80*3000],work=new float[800],hann=new float[400],power=new float[201];
-  FloatFFT_1D fft=new FloatFFT_1D(400);
-  for(int i=0;i<400;i++)hann[i]=(float)(0.5-0.5*Math.cos(2*Math.PI*i/400));
-  float max=-Float.MAX_VALUE;
-  for(int t=0;t<3000;t++){
-   Arrays.fill(work,0);
-   for(int j=0;j<400;j++){
-    int p=t*160+j-200;if(p<0)p=-p;if(p>=padded.length)p=2*padded.length-2-p;
-    work[j]=padded[p]*hann[j];
-   }
-   fft.realForwardFull(work);
-   for(int k=0;k<=200;k++)power[k]=work[2*k]*work[2*k]+work[2*k+1]*work[2*k+1];
-   for(int m=0;m<80;m++){
-    float sum=0;for(int k=0;k<=200;k++)sum+=power[k]*filters[k*80+m];
-    float v=(float)Math.log10(Math.max(1e-10f,sum));logmel[m*3000+t]=v;if(v>max)max=v;
-   }
-  }
-  for(int i=0;i<logmel.length;i++)logmel[i]=(Math.max(logmel[i],max-8)+4)/4;
-  return logmel;
- }
  Bitmap synthesize(Bitmap crop,int frame,int totalFrames)throws Exception{
-  int[] pixels=new int[256*256];crop.getPixels(pixels,0,256,0,0,256,256);
-  float[] image=new float[3*256*256];
+  crop.getPixels(pixels,0,256,0,0,256,256);
   for(int i=0;i<pixels.length;i++){int p=pixels[i];image[i]=((p>>16)&255)/127.5f-1;image[pixels.length+i]=((p>>8)&255)/127.5f-1;image[2*pixels.length+i]=(p&255)/127.5f-1;}
   float[] latent=run(encoder,new String[]{"image"},new float[][]{image},new long[][]{{1,3,256,256}},8*32*32);
-  float[] prompt=new float[50*384];
+  Arrays.fill(prompt,0f);
   int start=frame*2-4;
   for(int j=0;j<10;j++){int t=start+j;if(t>=0&&t<totalFrames*2)System.arraycopy(hidden,t*5*384,prompt,j*5*384,5*384);}
   float[] pred=run(predictor,new String[]{"latent","prompt"},new float[][]{latent,prompt},new long[][]{{1,8,32,32},{1,50,384}},4*32*32);

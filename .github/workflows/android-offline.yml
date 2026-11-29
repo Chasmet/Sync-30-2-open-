@@ -2,7 +2,7 @@ name: Android offline neural validation
 on:
   push:
     branches: [android-development]
-    paths: ['.github/workflows/android-offline.yml','app/src/androidTest/**']
+    paths: ['.github/workflows/android-offline.yml','app/src/androidTest/**','tools/test_android_offline.sh']
   workflow_dispatch:
 permissions:
   contents: read
