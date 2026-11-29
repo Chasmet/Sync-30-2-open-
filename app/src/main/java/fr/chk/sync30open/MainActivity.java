@@ -29,7 +29,10 @@ public class MainActivity extends Activity {
  private ModelStore models;
  private final ExecutorService executor=Executors.newSingleThreadExecutor();
  private AtomicBoolean cancellation=new AtomicBoolean();
- private boolean busy,checking,installPermission;
+ private boolean busy,checking,installPermission,rendering;
+ private final Handler renderHandler=new Handler(Looper.getMainLooper());
+ private String seenJob="";
+ private final Runnable pollRender=new Runnable(){public void run(){syncRenderState();renderHandler.postDelayed(this,800);}};
  private Uri video,audio,waveAudio;
  private float[] wavePeaks;
  private int waveStart,waveSeconds;
@@ -52,19 +55,21 @@ public class MainActivity extends Activity {
   videoStart=prefs.getInt("vstart",0);audioStart=prefs.getInt("astart",0);
   String saved=prefs.getString("result",null);if(saved!=null){File f=new File(getFilesDir(),"exports/"+new File(saved).getName());if(f.isFile())result=f;}
   if(getIntent().getBooleanExtra("settings",false))page=3;
-  draw();
+  if(getIntent().getBooleanExtra("render",false)||RenderService.pending(this))page=1;
+  syncRenderState();draw();
   UpdateWorker.schedule(this,prefs.getBoolean("auto",true),prefs.getBoolean("wifiOnly",true));
-  if(!models.installed()&&models.bundled()&&!prefs.getBoolean("skipBundled",false)){page=2;prepareBundled();}
+  if(!busy&&!models.installed()&&models.bundled()&&!prefs.getBoolean("skipBundled",false)){page=2;prepareBundled();}
  }
- @Override protected void onNewIntent(Intent i){super.onNewIntent(i);setIntent(i);if(i.getBooleanExtra("settings",false)&&!busy){page=3;draw();}}
+ @Override protected void onNewIntent(Intent i){super.onNewIntent(i);setIntent(i);if(i.getBooleanExtra("render",false)){page=1;syncRenderState();draw();}else if(i.getBooleanExtra("settings",false)&&!busy){page=3;draw();}}
  @Override protected void onResume(){
   super.onResume();
   if(installPermission){installPermission=false;if(pendingApk!=null&&(Build.VERSION.SDK_INT<26||getPackageManager().canRequestPackageInstalls()))install(pendingApk);}
   long last=prefs.getLong("lastCheck",0);
   if(!busy&&!checking&&prefs.getBoolean("auto",true)&&System.currentTimeMillis()-last>15*60*1000L)checkUpdates(false);
  }
- @Override protected void onStop(){super.onStop();stopPlayback();}
- @Override protected void onDestroy(){cancellation.set(true);stopPlayback();executor.shutdownNow();super.onDestroy();}
+ @Override protected void onStart(){super.onStart();renderHandler.removeCallbacks(pollRender);renderHandler.post(pollRender);}
+ @Override protected void onStop(){renderHandler.removeCallbacks(pollRender);super.onStop();stopPlayback();}
+ @Override protected void onDestroy(){renderHandler.removeCallbacks(pollRender);cancellation.set(true);stopPlayback();executor.shutdownNow();super.onDestroy();}
  private Uri parse(String s){return s==null?null:Uri.parse(s);}
  private int dp(float n){return (int)(n*getResources().getDisplayMetrics().density+.5f);}
  private GradientDrawable bg(int color,int stroke,int radius){
@@ -97,7 +102,7 @@ public class MainActivity extends Activity {
   stopPlayback();content.removeAllViews();nav.removeAllViews();vStartView=aStartView=null;progress=null;statusView=null;
   String[] tabs={"Accueil","Sync","Modèles","Paramètres"};
   for(int i=0;i<tabs.length;i++){
-   final int index=i;Button b=button(tabs[i],i==page,()->{if(busy){toast("Traitement en cours");return;}try{saveStarts();}catch(IllegalArgumentException e){toast(e.getMessage());return;}page=index;draw();});
+   final int index=i;Button b=button(tabs[i],i==page,()->{if(busy&&!rendering){toast("Traitement en cours");return;}try{saveStarts();}catch(IllegalArgumentException e){toast(e.getMessage());return;}page=index;draw();});
    b.setTextSize(12);b.setPadding(0,dp(5),0,dp(5));LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(46),1);lp.setMargins(dp(2),0,dp(2),0);nav.addView(b,lp);
   }
   if(page==0)home();else if(page==1)sync();else if(page==2)modelPage();else settings();
@@ -175,7 +180,7 @@ public class MainActivity extends Activity {
   LinearLayout actions=card();statusPanel(actions);
   addButton(actions,"Prévisualiser 3 secondes",false,()->render(true));
   addButton(actions,"Démarrer la synchronisation",true,()->render(false));
-  if(busy)addButton(actions,"Annuler",false,()->cancellation.set(true));
+  if(busy)addButton(actions,"Annuler",false,()->cancelCurrent());
   if(result!=null&&result.isFile()){
    LinearLayout r=card();r.addView(text("Résultat : "+result.getName(),17,WHITE,true));
    // Keep a single player instance for lifecycle cleanup.
@@ -238,7 +243,7 @@ public class MainActivity extends Activity {
    if(!busy)new AlertDialog.Builder(this).setTitle("Restaurer MuseTalk ?").setMessage("La version précédente sera vérifiée avant activation. Les projets et exports restent intacts.").setNegativeButton("Annuler",null).setPositiveButton("Restaurer",(d,w)->runTask("Vérification du modèle précédent",()->{models.rollback();report(100,"Modèle précédent restauré");},()->page=2)).show();
   });
   if(models.installed()||models.hasPrevious())addButton(m,"Supprimer le moteur installé",false,()->new AlertDialog.Builder(this).setTitle("Supprimer MuseTalk ?").setMessage("Les deux versions du moteur seront supprimées. Les vidéos et projets sont conservés.").setNegativeButton("Annuler",null).setPositiveButton("Supprimer",(d,w)->{if(!busy)runTask("Suppression du moteur",()->{models.deleteAll();prefs.edit().putBoolean("skipBundled",true).apply();report(100,"Modèles supprimés");},()->page=2);}).show());
-  LinearLayout p=card();statusPanel(p);if(busy)addButton(p,"Annuler le téléchargement",false,()->cancellation.set(true));
+  LinearLayout p=card();statusPanel(p);if(busy)addButton(p,"Annuler le téléchargement",false,()->cancelCurrent());
  }
  private void settings(){
   heading("Paramètres");LinearLayout u=card();u.addView(text("Mise à jour automatique",20,WHITE,true));
@@ -251,7 +256,7 @@ public class MainActivity extends Activity {
   wifi.setOnCheckedChangeListener((b,on)->{prefs.edit().putBoolean("wifiOnly",on).apply();UpdateWorker.schedule(this,prefs.getBoolean("auto",true),on);});
   addButton(u,"Vérifier les mises à jour",false,()->checkUpdates(true));
   if(available!=null)addButton(u,"Télécharger et installer",true,()->downloadUpdate());
-  statusPanel(u);if(busy)addButton(u,"Annuler",false,()->cancellation.set(true));
+  statusPanel(u);if(busy)addButton(u,"Annuler",false,()->cancelCurrent());
   LinearLayout s=card();s.addView(text("Traitement hors ligne",19,WHITE,true));s.addView(text("Le réseau ne sert qu'aux mises à jour. Le rendu est local. Les modèles et exports sont conservés lors des mises à jour compatibles.",14,MUTED,false));
   addButton(s,"Gérer les moteurs IA",false,()->{if(!busy){page=2;draw();}});
   Switch eco=new Switch(this);eco.setText("Économie de batterie · un seul cœur IA");eco.setChecked(prefs.getBoolean("eco",false));s.addView(eco);
@@ -318,13 +323,45 @@ public class MainActivity extends Activity {
   if(!engine.equals("musetalk15")){toast("NanoAvatar non disponible sur ce matériel");return;}
   if(!models.installed()){page=2;draw();if(models.bundled())prepareBundled();else checkModel();return;}
   ClipSpec spec;try{saveStarts();spec=new ClipSpec(seconds,videoStart,audioStart);}catch(Exception e){toast(e.getMessage());return;}
-  final Uri v=video,a=audio;
-  runTask("Préparation de l'IA locale",()->{
-   File f=new MediaPipeline(this).render(v,a,spec,models.active(),preview,cancellation,this::report);
-   result=f;prefs.edit().putString("result",f.getName()).putString("source:"+f.getName(),v.toString())
-    .putInt("offset:"+f.getName(),(int)Math.min(Integer.MAX_VALUE,(long)spec.videoStart*1000))
-    .putInt("length:"+f.getName(),spec.length(preview)).apply();
-  },()->{page=1;toast("MP4 disponible");});
+  try{
+   if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)
+    requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},51);
+   RenderService.enqueue(this,video,audio,spec,preview);
+   rendering=true;busy=true;status="Préparation du rendu local";percent=0;draw();
+  }catch(Exception e){toast(e.getMessage());}
+ }
+ private void cancelCurrent(){
+  if(rendering||RenderService.pending(this)){try{RenderService.requestCancel(this);}catch(Exception e){toast(e.getMessage());}}
+  else cancellation.set(true);
+ }
+ private void syncRenderState(){
+  SharedPreferences job=RenderService.state(this);
+  String id=job.getString("id",""),state=job.getString("state","");
+  if(id.isEmpty())return;
+  if(RenderService.pending(this)){
+   if(!rendering&&busy)return;
+   // If Android explicitly terminated the service, do not leave a permanently busy UI.
+   if(!RenderService.activeOrStarting){
+    if(rendering||isFinishing())return;
+    job.edit().putString("state","failed").putString("message","Rendu interrompu par Android. Relancer le projet.").commit();
+    state="failed";
+   }else{
+    boolean changed=!rendering;rendering=true;busy=true;seenJob=id;
+    status=job.getString("message","Rendu local en cours");percent=job.getInt("percent",0);
+    if(changed)draw();else{if(statusView!=null)statusView.setText(status);if(progress!=null){progress.setIndeterminate(false);progress.setProgress(percent);}}
+    return;
+   }
+  }
+  if(rendering||!id.equals(seenJob)){
+   if(busy&&!rendering)return;
+   rendering=false;busy=false;seenJob=id;
+   status=job.getString("message","Prêt");percent=job.getInt("percent",0);
+   if("done".equals(state)){
+    File f=new File(getFilesDir(),"exports/"+new File(job.getString("result","")).getName());
+    if(f.isFile())result=f;
+   }
+   draw();
+  }
  }
  private void prepareBundled(){
   if(busy||models.installed()||!models.bundled())return;
