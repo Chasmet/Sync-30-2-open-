@@ -6,8 +6,8 @@ android {
   applicationId 'fr.chk.sync30open'
   minSdk 21
   targetSdk 34
-  versionCode (System.getenv('SYNC_VERSION_CODE') ?: '1').toInteger()
-  versionName (System.getenv('SYNC_VERSION_NAME') ?: '0.1.0')
+  versionCode = Integer.parseInt(System.getenv('SYNC_VERSION_CODE') ?: '1')
+  versionName = (System.getenv('SYNC_VERSION_NAME') ?: '0.1.0')
   testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
   ndk { abiFilters 'arm64-v8a' }
  }
