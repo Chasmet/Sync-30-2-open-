@@ -2,11 +2,14 @@ name: Android offline neural validation
 on:
   push:
     branches: [android-development]
-    paths: ['.github/workflows/android-offline.yml','app/src/androidTest/**','tools/test_android_offline.sh','app/src/main/java/fr/chk/sync30open/MediaPipeline.java','app/src/main/java/fr/chk/sync30open/MuseTalk.java','app/src/main/java/fr/chk/sync30open/RenderService.java','app/src/main/java/fr/chk/sync30open/MainActivity.java','app/src/main/AndroidManifest.xml']
+    paths: ['.github/workflows/android-offline.yml','app/src/androidTest/**','tools/test_android_offline.sh','app/src/main/java/fr/chk/sync30open/MediaPipeline.java','app/src/main/java/fr/chk/sync30open/MuseTalk.java','app/src/main/java/fr/chk/sync30open/RenderService.java','app/src/main/java/fr/chk/sync30open/MainActivity.java','app/src/main/AndroidManifest.xml','app/src/main/java/fr/chk/sync30open/ClipSpec.java','app/src/test/**']
   workflow_dispatch:
 permissions:
   contents: read
   actions: read
+concurrency:
+  group: sync30-offline-validation-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   offline:
     runs-on: ubuntu-latest
@@ -33,13 +36,27 @@ jobs:
           ffmpeg -hide_banner -loglevel error -i fixtures/data/video/sun.mp4 -t 5.2 -vf "drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill:enable='between(t,2,2.99)'" -an -c:v libx264 -pix_fmt yuv420p fixtures/cutaway.mp4
       - uses: actions/download-artifact@v4
         with:
-          run-id: 46243505875
-          name: musetalk-reference-unvalidated
+          run-id: 46262682873
+          name: sync30-full-offline-candidate
           github-token: ${{ github.token }}
           path: reference
       - run: |
           cd reference
-          sha256sum -c musetalk-reference.zip.sha256
+          sha256sum -c Sync30-Open-complet.apk.sha256
+          python - <<'PY'
+          import json, zipfile, shutil, hashlib
+          with zipfile.ZipFile("Sync30-Open-complet.apk") as apk, zipfile.ZipFile("musetalk-reference.zip","w",compression=zipfile.ZIP_STORED) as pack:
+              prefix="assets/musetalk/"
+              manifest=apk.read(prefix+"manifest.json")
+              pack.writestr("manifest.json",manifest)
+              for name,digest in json.loads(manifest)["files"].items():
+                  h=hashlib.sha256()
+                  with apk.open(prefix+name) as src, pack.open(name,"w",force_zip64=True) as dst:
+                      while block:=src.read(1024*1024):
+                          h.update(block);dst.write(block)
+                  assert h.hexdigest()==digest,name
+          PY
+          rm Sync30-Open-complet.apk
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
