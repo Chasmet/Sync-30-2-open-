@@ -13,8 +13,39 @@ final class ModelStore {
  static final long MAX_BYTES=6L*1024*1024*1024;
  private final Context context;
  private final File root;
- ModelStore(Context c){context=c;root=new File(c.getFilesDir(),"models/musetalk15");root.mkdirs();}
+ ModelStore(Context c){context=c;root=new File(c.getFilesDir(),"models/musetalk15");root.mkdirs();recover();}
  File active(){return new File(root,"active");}
+ private File previous(){return new File(root,"previous");}
+ private File swap(){return new File(root,"rollback-swap");}
+ private synchronized void recover(){
+  // Restore the old active model if interrupted during activation or rollback.
+  if(!active().exists()){
+   if(swap().exists())swap().renameTo(active());
+   else if(previous().exists())previous().renameTo(active());
+  }
+  if(active().exists()&&swap().exists()&&!previous().exists())swap().renameTo(previous());
+ }
+ boolean hasPrevious(){try{validate(previous(),false);return true;}catch(Exception e){return false;}}
+ synchronized void rollback()throws Exception{
+  recover();
+  if(swap().exists())throw new IOException("Récupération du moteur incomplète");
+  validate(previous(),true);
+  MuseTalk.validateGraphs(previous());
+  if(!active().exists()){
+   if(!previous().renameTo(active()))throw new IOException("Restauration impossible");
+   return;
+  }
+  if(!active().renameTo(swap()))throw new IOException("Sauvegarde du moteur actif impossible");
+  if(!previous().renameTo(active())){
+   if(!swap().renameTo(active()))throw new IOException("Restauration interrompue, redémarrer l'application");
+   throw new IOException("Restauration impossible");
+  }
+  if(!swap().renameTo(previous()))throw new IOException("Moteur restauré ; sauvegarde à récupérer au redémarrage");
+ }
+ synchronized void deleteAll()throws IOException{
+  remove(active());remove(previous());remove(swap());
+  if(active().exists()||previous().exists()||swap().exists())throw new IOException("Suppression incomplète");
+ }
  String version(){
   try{return manifest(active()).getString("version");}catch(Exception e){return "Non installé";}
  }
@@ -56,7 +87,8 @@ final class ModelStore {
   File[] entries=folder.listFiles();
   if(entries!=null)for(File f:entries)if(!f.getName().equals("manifest.json")&&!members.has(f.getName()))throw new IOException("Fichier non déclaré");
  }
- void install(Uri uri)throws Exception{
+ synchronized void install(Uri uri)throws Exception{
+  recover();if(swap().exists())throw new IOException("Récupération du moteur incomplète");
   File stage=new File(root,"stage-"+UUID.randomUUID());if(!stage.mkdirs())throw new IOException("Stockage inaccessible");
   File backup=new File(root,"previous");
   try{
@@ -75,12 +107,13 @@ final class ModelStore {
    // Test actual ONNX graph loading and tensor contracts before activation.
    MuseTalk.validateGraphs(stage);
    if(backup.exists())remove(backup);
+   if(backup.exists())throw new IOException("Impossible de supprimer l’ancienne sauvegarde");
    if(active().exists()&&!active().renameTo(backup))throw new IOException("Impossible de sauvegarder le moteur");
    if(!stage.renameTo(active())){
     if(backup.exists())backup.renameTo(active());
     throw new IOException("Activation impossible");
    }
-   remove(backup);
+   // Retain previous validated model for rollback, independent of the APK.
   }finally{remove(stage);}
  }
  static void remove(File f){File[] children=f.listFiles();if(children!=null)for(File child:children)remove(child);if(f.exists())f.delete();}
