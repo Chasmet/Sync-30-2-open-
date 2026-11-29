@@ -7,6 +7,7 @@ import java.io.*;
 import java.security.MessageDigest;
 import java.util.*;
 import java.util.zip.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 final class ModelStore {
  static final String[] REQUIRED={"audio.onnx","encode.onnx","predict.onnx","decode.onnx","mel.bin"};
@@ -15,6 +16,7 @@ final class ModelStore {
  private final File root;
  ModelStore(Context c){context=c;root=new File(c.getFilesDir(),"models/musetalk15");root.mkdirs();recover();}
  File active(){return new File(root,"active");}
+ long activeBytes(){long total=0;File[] files=active().listFiles();if(files!=null)for(File f:files)if(f.isFile())total+=f.length();return total;}
  private File previous(){return new File(root,"previous");}
  private File swap(){return new File(root,"rollback-swap");}
  private synchronized void recover(){
@@ -87,7 +89,8 @@ final class ModelStore {
   File[] entries=folder.listFiles();
   if(entries!=null)for(File f:entries)if(!f.getName().equals("manifest.json")&&!members.has(f.getName()))throw new IOException("Fichier non déclaré");
  }
- synchronized void install(Uri uri)throws Exception{
+ synchronized void install(Uri uri)throws Exception{install(uri,new AtomicBoolean(false));}
+ synchronized void install(Uri uri,AtomicBoolean cancel)throws Exception{
   recover();if(swap().exists())throw new IOException("Récupération du moteur incomplète");
   File stage=new File(root,"stage-"+UUID.randomUUID());if(!stage.mkdirs())throw new IOException("Stockage inaccessible");
   File backup=new File(root,"previous");
@@ -96,16 +99,25 @@ final class ModelStore {
    try(InputStream in=context.getContentResolver().openInputStream(uri);ZipInputStream zip=new ZipInputStream(new BufferedInputStream(in))){
     ZipEntry e;byte[] b=new byte[65536];
     while((e=zip.getNextEntry())!=null){
+     MediaPipeline.guard(cancel);
      String n=e.getName();
      if(e.isDirectory()||!allowed(n)||!seen.add(n)||seen.size()>30)throw new IOException("Archive non conforme");
      try(OutputStream out=new BufferedOutputStream(new FileOutputStream(new File(stage,n)))){
-      int k;while((k=zip.read(b))!=-1){total+=k;if(total>MAX_BYTES)throw new IOException("Paquet trop volumineux");out.write(b,0,k);}
+      int k;long nextCheck=0;while((k=zip.read(b))!=-1){
+       MediaPipeline.guard(cancel);
+       total+=k;if(total>MAX_BYTES)throw new IOException("Paquet trop volumineux");
+       if(total>=nextCheck){if(root.getUsableSpace()<128L*1024*1024)throw new IOException("Stockage insuffisant ; modèle actif conservé");nextCheck=total+8L*1024*1024;}
+       out.write(b,0,k);
+      }
      }zip.closeEntry();
     }
    }
+   MediaPipeline.guard(cancel);
    validate(stage,true);
    // Test actual ONNX graph loading and tensor contracts before activation.
+   MediaPipeline.guard(cancel);
    MuseTalk.validateGraphs(stage);
+   MediaPipeline.guard(cancel);
    if(backup.exists())remove(backup);
    if(backup.exists())throw new IOException("Impossible de supprimer l’ancienne sauvegarde");
    if(active().exists()&&!active().renameTo(backup))throw new IOException("Impossible de sauvegarder le moteur");
