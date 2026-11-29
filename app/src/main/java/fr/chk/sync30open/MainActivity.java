@@ -189,7 +189,10 @@ public class MainActivity extends Activity {
    if(busy)return;new AlertDialog.Builder(this).setTitle("Installer un modèle").setMessage("Importer uniquement un paquet de confiance. Vérification SHA-256 interne et chargement ONNX avant activation. Les poids ne sont pas fournis dans l'APK.").setNegativeButton("Annuler",null).setPositiveButton("Choisir",(d,w)->pick(PICK_MODEL,"application/zip")).show();
   });
   addButton(m,"Rechercher une mise à jour du moteur",false,()->checkModel());
-  if(models.installed())addButton(m,"Supprimer le moteur installé",false,()->new AlertDialog.Builder(this).setTitle("Supprimer MuseTalk ?").setMessage("Les vidéos et projets sont conservés.").setNegativeButton("Annuler",null).setPositiveButton("Supprimer",(d,w)->{if(!busy){ModelStore.remove(models.active());draw();}}).show());
+  if(models.hasPrevious())addButton(m,"Restaurer le modèle précédent",false,()->{
+   if(!busy)new AlertDialog.Builder(this).setTitle("Restaurer MuseTalk ?").setMessage("La version précédente sera vérifiée avant activation. Les projets et exports restent intacts.").setNegativeButton("Annuler",null).setPositiveButton("Restaurer",(d,w)->runTask("Vérification du modèle précédent",()->{models.rollback();report(100,"Modèle précédent restauré");},()->page=2)).show();
+  });
+  if(models.installed()||models.hasPrevious())addButton(m,"Supprimer le moteur installé",false,()->new AlertDialog.Builder(this).setTitle("Supprimer MuseTalk ?").setMessage("Les deux versions du moteur seront supprimées. Les vidéos et projets sont conservés.").setNegativeButton("Annuler",null).setPositiveButton("Supprimer",(d,w)->{if(!busy)runTask("Suppression du moteur",()->{models.deleteAll();report(100,"Modèles supprimés");},()->page=2);}).show());
   LinearLayout p=card();statusPanel(p);if(busy)addButton(p,"Annuler le téléchargement",false,()->cancellation.set(true));
  }
  private void settings(){
