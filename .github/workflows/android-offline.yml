@@ -2,7 +2,7 @@ name: Android offline neural validation
 on:
   push:
     branches: [android-development]
-    paths: ['.github/workflows/android-offline.yml','app/src/androidTest/**','tools/test_android_offline.sh']
+    paths: ['.github/workflows/android-offline.yml','app/src/androidTest/**','tools/test_android_offline.sh','app/src/main/java/fr/chk/sync30open/MediaPipeline.java','app/src/main/java/fr/chk/sync30open/MuseTalk.java']
   workflow_dispatch:
 permissions:
   contents: read
@@ -18,7 +18,7 @@ jobs:
           java-version: '17'
           distribution: temurin
       - uses: gradle/actions/setup-gradle@v4
-      - run: ./gradlew -PemulatorValidation assembleDebug assembleDebugAndroidTest
+      - run: ./gradlew -PemulatorValidation testDebugUnitTest assembleDebug assembleDebugAndroidTest
       - uses: actions/checkout@v4
         with:
           repository: TMElyralab/MuseTalk
