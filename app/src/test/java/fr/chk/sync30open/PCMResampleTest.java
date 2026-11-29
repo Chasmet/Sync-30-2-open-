@@ -29,6 +29,7 @@ public class PCMResampleTest {
   assertEquals(500,result[2]);assertEquals(0,result[3]);
   assertEquals(1000,result[4]);assertEquals(-100,result[5]);
  }
+ @Test public void fractionalDurationKeepsExactSampleCount(){MediaPipeline.PCM pcm=new MediaPipeline.PCM(16000,9800000L);assertEquals(313600,pcm.stereo.length);assertEquals(864360,pcm.resample(44100).length);}
  @Test public void maximumSupportedRateDoesNotOverflow(){
   MediaPipeline.PCM pcm=new MediaPipeline.PCM(192000,15);
   pcm.stereo[pcm.stereo.length-2]=1000;
