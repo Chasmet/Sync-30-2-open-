@@ -163,9 +163,9 @@ final class ModelStore {
     if(dest.isFile()&&dest.length()==size&&sha(dest).equals(hash)){done+=size;progress.update((int)(done*95/total));continue;}
     if(dest.exists()&&!dest.delete())throw new IOException("Impossible de remplacer un module incomplet");
     if(stage.getUsableSpace()<size+128L*1024*1024)throw new IOException("Stockage insuffisant pour le moteur intégré");
-    long copied=0;
+    long copied=0;int lastPercent=-1;
     try(InputStream in=context.getAssets().open(BUNDLE+"/"+name);OutputStream out=new BufferedOutputStream(new FileOutputStream(dest))){
-     int n;while((n=in.read(buffer))!=-1){MediaPipeline.guard(cancel);copied+=n;if(copied>size)throw new IOException("Taille du module intégré incorrecte");out.write(buffer,0,n);progress.update((int)((done+copied)*95/total));}
+     int n;while((n=in.read(buffer))!=-1){MediaPipeline.guard(cancel);copied+=n;if(copied>size)throw new IOException("Taille du module intégré incorrecte");out.write(buffer,0,n);int percent=(int)((done+copied)*95/total);if(percent!=lastPercent){progress.update(percent);lastPercent=percent;}}
     }
     if(copied!=size||!sha(dest).equals(hash)){dest.delete();throw new IOException("Intégrité du module intégré incorrecte: "+name);}
     done+=size;
