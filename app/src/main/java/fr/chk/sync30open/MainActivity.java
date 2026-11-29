@@ -94,7 +94,7 @@ public class MainActivity extends Activity {
   stopPlayback();content.removeAllViews();nav.removeAllViews();vStartView=aStartView=null;progress=null;statusView=null;
   String[] tabs={"Accueil","Sync","Modèles","Paramètres"};
   for(int i=0;i<tabs.length;i++){
-   final int index=i;Button b=button(tabs[i],i==page,()->{if(busy){toast("Traitement en cours");return;}saveStarts();page=index;draw();});
+   final int index=i;Button b=button(tabs[i],i==page,()->{if(busy){toast("Traitement en cours");return;}try{saveStarts();}catch(IllegalArgumentException e){toast(e.getMessage());return;}page=index;draw();});
    b.setTextSize(12);b.setPadding(0,dp(5),0,dp(5));LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(46),1);lp.setMargins(dp(2),0,dp(2),0);nav.addView(b,lp);
   }
   if(page==0)home();else if(page==1)sync();else if(page==2)modelPage();else settings();
@@ -123,7 +123,7 @@ public class MainActivity extends Activity {
  private void showVideo(LinearLayout box,Uri source){
   if(source==null)return;player=new VideoView(this);player.setVideoURI(source);
   MediaController controls=new MediaController(this);controls.setAnchorView(player);player.setMediaController(controls);
-  player.setOnPreparedListener(mp->player.seekTo(1));
+  final VideoView currentPlayer=player;player.setOnPreparedListener(mp->{if(player==currentPlayer)currentPlayer.seekTo(1);});
   player.setOnErrorListener((mp,a,b)->{toast("Vidéo illisible");return true;});
   box.addView(player,new LinearLayout.LayoutParams(-1,dp(210)));
  }
