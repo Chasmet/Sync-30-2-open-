@@ -10,6 +10,7 @@ import com.google.android.gms.tasks.Tasks;
 import com.google.mlkit.vision.common.InputImage;
 import com.google.mlkit.vision.face.Face;
 import com.google.mlkit.vision.face.FaceLandmark;
+import com.google.mlkit.vision.face.FaceContour;
 import com.google.mlkit.vision.face.FaceDetection;
 import com.google.mlkit.vision.face.FaceDetector;
 import com.google.mlkit.vision.face.FaceDetectorOptions;
@@ -215,18 +216,33 @@ final class MediaPipeline {
    if(nv!=end*ClipSpec.FPS/1000000L||na==0)throw new IOException("Export sans vidéo ou audio");
   }finally{vx.release();ax.release();if(m!=null){try{if(started)m.stop();}finally{m.release();}}}
  }
- private static Rect cropRect(Face face,int w,int h){
-  Rect r=face.getBoundingBox();
-  Rect fallback=cropRect(r,w,h);
-  // Align the masked lower half to the nose instead of the centre of a detector box.
-  // ML Kit landmarks are local and bundled; fallback is used for an occluded nose.
+ private static final class FaceRegion {
+  final Rect box; final List<PointF> oval; final float seam;
+  FaceRegion(Rect box,List<PointF> oval,float seam){this.box=box;this.oval=oval;this.seam=seam;}
+  float[] mask(Rect actual){
+   float[] coords=new float[oval.size()*2];
+   for(int j=0;j<oval.size();j++){
+    PointF p=oval.get(j);coords[j*2]=(p.x-actual.left)*256f/actual.width();coords[j*2+1]=(p.y-actual.top)*256f/actual.height();
+   }
+   return FaceBlend.mask(coords,(seam-actual.top)*256f/actual.height());
+  }
+ }
+ private static FaceRegion faceRegion(Face face,int w,int h){
+  FaceContour outline=face.getContour(FaceContour.FACE),bridge=face.getContour(FaceContour.NOSE_BRIDGE);
   FaceLandmark nose=face.getLandmark(FaceLandmark.NOSE_BASE);
-  if(nose==null)return fallback;
-  float mid=nose.getPosition().y;
-  int bottom=fallback.bottom;
-  int top=Math.max(0,Math.round(2*mid-bottom));
-  if(top>=bottom-64||top<r.top-r.height()/3||top>r.top+r.height()/3)return fallback;
-  return new Rect(fallback.left,top,fallback.right,bottom);
+  if(outline==null||bridge==null||nose==null||outline.getPoints().size()<20||bridge.getPoints().size()<2)return null;
+  List<PointF> oval=outline.getPoints();List<PointF> b=bridge.getPoints();
+  float left=w,right=0,bottom=0,top=h;
+  for(PointF p:oval){left=Math.min(left,p.x);right=Math.max(right,p.x);top=Math.min(top,p.y);bottom=Math.max(bottom,p.y);}
+  // The upstream crop centers the middle nose bridge landmark, not the detector-box midpoint.
+  float mid=(b.get(0).y+b.get(b.size()-1).y)*.5f;
+  float pad=(bottom-top)*.035f;
+  float cropTop=2*mid-bottom;
+  Rect box=new Rect(Math.max(0,(int)Math.floor(left)),Math.max(0,(int)Math.floor(cropTop)),Math.min(w,(int)Math.ceil(right)),Math.min(h,(int)Math.ceil(bottom+pad)));
+  if(box.width()<64||box.height()<64||cropTop<top-(bottom-top)*.45f||mid>=bottom)return null;
+  // Keep the nose and upper face intact, fade in before the actual lips.
+  float seam=nose.getPosition().y-(bottom-top)*.025f;
+  return new FaceRegion(box,oval,seam);
  }
  static Rect cropRect(Rect r,int w,int h){
   int margin=Math.round(r.width()*0.06f),bottom=Math.round(r.height()*0.08f);
@@ -240,7 +256,7 @@ final class MediaPipeline {
   File finalFile=new File(exportDir,(preview?"Apercu-":"Sync30-")+System.currentTimeMillis()+".mp4");
   File partial=new File(temp,"result.mp4"),videoOnly=new File(temp,"video.mp4"),audioOnly=new File(temp,"audio.mp4");
   MediaMetadataRetriever retriever=new MediaMetadataRetriever();
-  FaceDetector detector=FaceDetection.getClient(new FaceDetectorOptions.Builder().setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST).setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL).setMinFaceSize(0.08f).build());
+  FaceDetector detector=FaceDetection.getClient(new FaceDetectorOptions.Builder().setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE).setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL).setContourMode(FaceDetectorOptions.CONTOUR_MODE_ALL).setMinFaceSize(0.08f).build());
   PowerManager.WakeLock lock=((PowerManager)context.getSystemService(Context.POWER_SERVICE)).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"Sync30:render");
   try{
    lock.acquire(3*60*60*1000L);thermal(cancel);progress.report(2,"Décodage audio local");
@@ -269,15 +285,15 @@ final class MediaPipeline {
      try{
       // Never abort a music-video montage just because a shot has no suitable face.
       List<Face> faces=Tasks.await(detector.process(InputImage.fromBitmap(frame,0)),10,TimeUnit.SECONDS);
-      Rect box=null;
+      Rect box=null;FaceRegion region=null;
       if(faces.size()==1){
        Face face=faces.get(0);
        // A profile, occluded mouth or very small face is not a reliable lip-sync target.
        if(Math.abs(face.getHeadEulerAngleY())<=35f&&Math.abs(face.getHeadEulerAngleZ())<=40f
           &&face.getLandmark(FaceLandmark.MOUTH_LEFT)!=null&&face.getLandmark(FaceLandmark.MOUTH_RIGHT)!=null
           &&face.getLandmark(FaceLandmark.MOUTH_BOTTOM)!=null){
-        Rect candidate=cropRect(face,w,h);
-        if(candidate.width()>=64&&candidate.height()>=64)box=candidate;
+        region=faceRegion(face,w,h);
+        if(region!=null)box=region.box;
        }
       }
       if(box!=null){
@@ -291,7 +307,7 @@ final class MediaPipeline {
        Bitmap generated=null;
        try{
         // Absolute frame index preserves synchronization after cutaways.
-        generated=model.synthesize(crop,i,frames);
+        generated=model.synthesize(crop,i,frames,region.mask(box));
         new Canvas(frame).drawBitmap(generated,null,box,new Paint(Paint.FILTER_BITMAP_FLAG));
         processed++;
        }finally{if(generated!=null)generated.recycle();if(crop!=cut)crop.recycle();if(cut!=frame)cut.recycle();}
