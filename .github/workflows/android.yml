@@ -1,0 +1,121 @@
+name: Android Build and SkillMajAuto Release
+on:
+  push:
+    branches: [main, android-development]
+    paths-ignore: ['docs/**', 'README.md']
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish a stable APK only after real device validation'
+        required: true
+        type: boolean
+        default: false
+      device_validation:
+        description: 'Commit SHA of documented successful device validation'
+        required: false
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: sync30-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  debug:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - run: gradle wrapper --gradle-version 8.7
+      - run: ./gradlew --no-daemon testDebugUnitTest assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sync30-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+  release:
+    needs: debug
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SYNC_VERSION_CODE: ${{ github.run_number }}
+      SYNC_VERSION_NAME: 1.0.${{ github.run_number }}
+      SYNC_STORE_PASSWORD: ${{ secrets.SYNC_STORE_PASSWORD }}
+      SYNC_KEY_ALIAS: ${{ secrets.SYNC_KEY_ALIAS }}
+      SYNC_KEY_PASSWORD: ${{ secrets.SYNC_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Require actual release validation
+        env:
+          VALIDATION: ${{ inputs.device_validation }}
+        run: |
+          set -euo pipefail
+          test "$VALIDATION" = "$GITHUB_SHA"
+          test -f docs/device-validation-passed.md
+          grep -Fx 'Both engines passed offline Android render and update tests.' docs/device-validation-passed.md
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Restore permanent signing identity from protected CI secrets
+        env:
+          KEYSTORE_BASE64: ${{ secrets.SYNC_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          test -n "$KEYSTORE_BASE64"
+          test -n "$SYNC_STORE_PASSWORD"
+          test -n "$SYNC_KEY_ALIAS"
+          test -n "$SYNC_KEY_PASSWORD"
+          echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/sync30.jks"
+          chmod 600 "$RUNNER_TEMP/sync30.jks"
+          echo "SYNC_KEYSTORE=$RUNNER_TEMP/sync30.jks" >> "$GITHUB_ENV"
+      - run: gradle wrapper --gradle-version 8.7
+      - run: ./gradlew --no-daemon testReleaseUnitTest assembleRelease
+      - name: Verify signed APK and compatible previous certificate
+        run: |
+          set -euo pipefail
+          cp app/build/outputs/apk/release/app-release.apk sync30.apk
+          SIGNER="$ANDROID_HOME/build-tools/34.0.0/apksigner"
+          "$SIGNER" verify --print-certs sync30.apk | tee cert.txt
+          sha256sum sync30.apk > sync30.apk.sha256
+          if gh release view --json tagName > previous.json 2>/dev/null; then
+            previous=$(jq -r '.tagName' previous.json)
+            [[ "$previous" =~ ^v[0-9]+$ ]]
+            test "$SYNC_VERSION_CODE" -gt "${previous#v}"
+            mkdir old
+            gh release download "$previous" -p sync30.apk -D old
+            "$SIGNER" verify --print-certs old/sync30.apk > old-cert.txt
+            diff <(grep 'certificate SHA-256 digest:' old-cert.txt) <(grep 'certificate SHA-256 digest:' cert.txt)
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sync30-signed
+          path: |
+            sync30.apk
+            sync30.apk.sha256
+      - name: Publish stable Release and verify actual download
+        run: |
+          set -euo pipefail
+          tag="v$SYNC_VERSION_CODE"
+          gh release create "$tag" sync30.apk sync30.apk.sha256 --target "$GITHUB_SHA" --title "Sync 30 Open $SYNC_VERSION_NAME" --generate-notes --latest
+          for i in $(seq 1 6); do
+            if curl --fail --silent "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/latest" | jq -e --arg tag "$tag" '.tag_name == $tag and .draft == false and .prerelease == false' >/dev/null; then break; fi
+            sleep 5
+          done
+          curl --fail --silent "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/latest" | jq -e --arg tag "$tag" '.tag_name == $tag and .draft == false and .prerelease == false'
+          mkdir verify
+          gh release download "$tag" -p sync30.apk -D verify
+          cmp sync30.apk verify/sync30.apk
+      - if: always()
+        run: rm -f "$RUNNER_TEMP/sync30.jks"
