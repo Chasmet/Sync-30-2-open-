@@ -38,7 +38,7 @@ public final class RenderService extends Service {
   else if(pending(c))state(c).edit().putString("state","failed").putString("message","Rendu interrompu").commit();
  }
  @Override public void onCreate(){
-  super.onCreate();activeOrStarting=true;nm=getSystemService(NotificationManager.class);
+  super.onCreate();activeOrStarting=true;nm=(NotificationManager)getSystemService(NOTIFICATION_SERVICE);
   if(Build.VERSION.SDK_INT>=26){
    NotificationChannel ch=new NotificationChannel(CHANNEL,"Synchronisation vidéo",NotificationManager.IMPORTANCE_LOW);
    ch.setDescription("Progression du calcul IA local");nm.createNotificationChannel(ch);
@@ -83,7 +83,7 @@ public final class RenderService extends Service {
    final long[] last={0};
    result=new MediaPipeline(this).render(v,a,spec,models.active(),preview,cancel,(pct,msg)->{
     long now=SystemClock.elapsedRealtime();
-    if(pct==100||now-last[0]>=750){last[0]=now;job.edit().putInt("percent",pct).putString("message",msg).apply();nm.notify(NOTIFICATION,notification(msg,pct,true));}
+    if(pct==100||now-last[0]>=750){last[0]=now;job.edit().putInt("percent",pct).putString("message",msg).apply();try{nm.notify(NOTIFICATION,notification(msg,pct,true));}catch(SecurityException ignored){}}
    });
    getSharedPreferences(Updates.PREFS,MODE_PRIVATE).edit().putString("result",result.getName())
     .putString("source:"+result.getName(),v.toString()).putInt("offset:"+result.getName(),(int)Math.min(Integer.MAX_VALUE,(long)spec.videoStart*1000))
@@ -92,7 +92,7 @@ public final class RenderService extends Service {
   }catch(Exception|LinkageError|OutOfMemoryError e){terminal=cancel.get()?"cancelled":"failed";message=cancel.get()?"Rendu annulé":e.getClass().getSimpleName()+": "+e.getMessage();}
   job.edit().putString("state",terminal).putString("message",message).putInt("percent","done".equals(terminal)?100:0).putString("result",result==null?"":result.getName()).commit();
   final String finalMessage=message;
-  main.post(()->{working=false;stopForeground(true);nm.notify(NOTIFICATION,notification(finalMessage,0,false));stopSelf();});
+  main.post(()->{working=false;stopForeground(true);try{nm.notify(NOTIFICATION,notification(finalMessage,0,false));}catch(SecurityException ignored){}finally{stopSelf();}});
  }
  @Override public void onDestroy(){cancel.set(true);worker.shutdownNow();activeOrStarting=false;super.onDestroy();}
  @Override public IBinder onBind(Intent i){return null;}
