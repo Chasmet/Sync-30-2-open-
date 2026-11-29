@@ -30,6 +30,8 @@ final class ModelComponents {
   byte[] buffer = new byte[65536];
   long done = 0;
   File chunk = new File(stage,"download.chunk");
+  // Discard only an unfinished chunk; completed verified modules survive retries.
+  if(chunk.exists()&&!chunk.delete())throw new IOException("Impossible de nettoyer le composant temporaire");
   for (Iterator<String> names=hashes.keys();names.hasNext();) {
    String name=names.next(), expected=hashes.getString(name);
    if (!ModelStore.allowed(name) || name.equals("manifest.json") || !expected.matches("[0-9a-f]{64}"))
@@ -47,10 +49,15 @@ final class ModelComponents {
    if (length>release.bytes-done) throw new IOException("Taille du modèle incohérente");
    MediaPipeline.guard(cancel);
    File target=new File(stage,name), old=new File(active,name);
+   if(target.isFile()&&target.length()==length&&ModelStore.sha(target).equals(expected)){
+    done+=length;progress.update((int)(done*95/release.bytes));continue;
+   }
+   if(target.exists()&&!target.delete())throw new IOException("Impossible de nettoyer le module incomplet: "+name);
    if (old.isFile() && old.length()==length && ModelStore.sha(old).equals(expected)) {
     try {
      Os.link(old.getAbsolutePath(),target.getAbsolutePath());
     } catch (ErrnoException e) {
+     if(stage.getUsableSpace()<length+RESERVE)throw new IOException("Espace insuffisant pour réutiliser "+name);
      try (InputStream in=new FileInputStream(old); OutputStream out=new FileOutputStream(target)) {
       copy(in,out,buffer,cancel);
      }
@@ -73,6 +80,9 @@ final class ModelComponents {
      if (!chunk.delete()) throw new IOException("Impossible de libérer le stockage temporaire");
      done+=bytes;
     }
+   }
+   if(target.length()!=length||!ModelStore.sha(target).equals(expected)){
+    target.delete();throw new IOException("Intégrité du module incorrecte: "+name);
    }
   }
   if (done!=release.bytes) throw new IOException("Poids incomplets");
