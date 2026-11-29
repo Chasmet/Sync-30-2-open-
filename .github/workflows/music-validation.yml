@@ -1,0 +1,77 @@
+name: MuseTalk French music verification
+on:
+  push:
+    branches: [android-development]
+    paths: ['.github/workflows/music-validation.yml']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - type: rap
+            seconds: 10
+            start: 40
+            url: https://archive.org/download/jamendo-310822/01-1232798-A.Z-9-Doucement.mp3
+            sha1: e32a0f7433a7d66d119fbecde07afe74c05e7839
+            credit: A.Z · 9-Doucement · CC BY 3.0 · https://archive.org/details/jamendo-310822
+          - type: chant
+            seconds: 15
+            start: 52
+            url: https://archive.org/download/jamendo-304481/01-1787138-KPTN-Quarantaine.mp3
+            sha1: 691ac93cb78f5f5cabb252a0e526340ba1d5d55a
+            credit: KPTN · Quarantaine · CC BY 3.0 · https://archive.org/details/jamendo-304481
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install render dependencies
+        run: |
+          if ! command -v ffprobe; then sudo apt-get update -qq && sudo apt-get install -y ffmpeg; fi
+          pip install numpy==1.26.4 onnxruntime==1.20.1 opencv-python-headless==4.10.0.84
+      - uses: actions/checkout@v4
+        with:
+          repository: TMElyralab/MuseTalk
+          ref: 2536eaf06b85f775d8e04b7fd81bf6699155a58d
+          path: fixtures
+          sparse-checkout: data/video
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46243505875
+          name: musetalk-reference-unvalidated
+          github-token: ${{ github.token }}
+          path: reference
+      - name: Extract validated weights
+        working-directory: reference
+        run: |
+          sha256sum -c musetalk-reference.zip.sha256
+          unzip -q musetalk-reference.zip -d model
+          rm musetalk-reference.zip
+      - name: Run complete neural render on public research fixtures
+        env:
+          URL: ${{ matrix.url }}
+          HASH: ${{ matrix.sha1 }}
+          CREDIT: ${{ matrix.credit }}
+          START: ${{ matrix.start }}
+          SECONDS_TO_RENDER: ${{ matrix.seconds }}
+          OPENBLAS_NUM_THREADS: '1'
+        run: |
+          curl --fail --location --retry 3 "$URL" -o voice.mp3
+          echo "$HASH  voice.mp3" | sha1sum -c -
+          ffmpeg -v error -ss "$START" -i voice.mp3 -t "$SECONDS_TO_RENDER" -ac 1 -ar 16000 speech.wav
+          python tools/test_real_media.py --model reference/model --video fixtures/data/video/sun.mp4 --audio speech.wav --output evidence --seconds "$SECONDS_TO_RENDER"
+          echo "$CREDIT" > evidence/credit.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: numerical-report-${{ matrix.type }}-${{ matrix.seconds }}s
+          path: |
+            evidence/report.json
+            evidence/credit.txt
