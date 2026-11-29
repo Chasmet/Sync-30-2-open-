@@ -73,7 +73,7 @@ final class MuseTalk implements AutoCloseable {
   encodeNs+=System.nanoTime()-t;
   Arrays.fill(prompt,0f);
   int start=frame*2-4;
-  for(int j=0;j<10;j++){int t=start+j;if(t>=0&&t<totalFrames*2)System.arraycopy(hidden,t*5*384,prompt,j*5*384,5*384);}
+  for(int j=0;j<10;j++){int audioIndex=start+j;if(audioIndex>=0&&audioIndex<totalFrames*2)System.arraycopy(hidden,audioIndex*5*384,prompt,j*5*384,5*384);}
   t=System.nanoTime();
   float[] pred=run(predictor,new String[]{"latent","prompt"},new float[][]{latent,prompt},new long[][]{{1,8,32,32},{1,50,384}},4*32*32);
   predictNs+=System.nanoTime()-t;
