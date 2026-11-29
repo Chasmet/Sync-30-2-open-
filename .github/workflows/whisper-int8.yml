@@ -1,0 +1,59 @@
+name: MuseTalk Whisper INT8 experiment
+on:
+  push:
+    branches: [android-development]
+    paths: ['.github/workflows/whisper-int8.yml','tools/quantize_whisper.py']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: whisper-int8
+  cancel-in-progress: true
+jobs:
+  quantize:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y ffmpeg
+          pip install numpy==1.26.4 onnx==1.17.0 onnxruntime==1.20.1 opencv-python-headless==4.10.0.84
+      - uses: actions/download-artifact@v4
+        with:
+          name: musetalk-reference-unvalidated
+          run-id: 46243505875
+          github-token: ${{ github.token }}
+          path: reference
+      - name: Extract only audio encoder and verify weights
+        run: |
+          cd reference
+          sha256sum -c musetalk-reference.zip.sha256
+          unzip -j musetalk-reference.zip 'audio.onnx*' mel.bin manifest.json -d model
+          rm musetalk-reference.zip
+          python - <<'PY'
+          import hashlib,json,pathlib
+          root=pathlib.Path("model")
+          manifest=json.loads((root/"manifest.json").read_text())
+          for path in root.iterdir():
+              if path.name=="manifest.json": continue
+              with path.open("rb") as f:
+                  assert hashlib.file_digest(f,"sha256").hexdigest()==manifest["files"][path.name]
+          PY
+      - name: Prepare public voice fixture
+        run: |
+          curl --fail --location --retry 3 https://raw.githubusercontent.com/TMElyralab/MuseTalk/main/data/audio/eng.wav -o speech.wav
+          ffprobe -v error speech.wav
+      - name: Quantize and benchmark voice intervals
+        run: python tools/quantize_whisper.py --model reference/model --audio speech.wav --output int8-evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: whisper-int8-experiment
+          path: int8-evidence/
+          if-no-files-found: warn
