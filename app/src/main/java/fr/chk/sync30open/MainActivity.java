@@ -32,6 +32,7 @@ public class MainActivity extends Activity {
  private boolean busy,checking,installPermission,rendering;
  private final Handler renderHandler=new Handler(Looper.getMainLooper());
  private String seenJob="";
+ private long missingRenderSince=0;
  private final Runnable pollRender=new Runnable(){public void run(){syncRenderState();renderHandler.postDelayed(this,800);}};
  private Uri video,audio,waveAudio;
  private float[] wavePeaks;
@@ -152,20 +153,23 @@ public class MainActivity extends Activity {
    addButton(input,"Afficher la forme d’onde du passage",false,()->{
     if(busy)return;
     try{saveStarts();}catch(IllegalArgumentException e){toast(e.getMessage());return;}
-    final int start=audioStart,length=seconds;final Uri source=audio;
+    final int start=audioStart,length=seconds,vs=videoStart;final Uri source=audio,clip=video;
     runTask("Lecture du passage audio",()->{
-     MediaPipeline.PCM pcm=new MediaPipeline(this).audio(source,start,length,cancellation);
+     long durationUs=length*1000000L;
+     if(length==0){long am=MediaPipeline.duration(this,source),vm=clip==null?vs*1000L+15000L:MediaPipeline.duration(this,clip);ClipSpec spec=new ClipSpec(0,vs,start);durationUs=spec.pts(spec.resolveFrames(vm,am,false));}
+     MediaPipeline.PCM pcm=new MediaPipeline(this).audioDuration(source,start,durationUs,cancellation);
      wavePeaks=WaveformView.peaks(pcm.stereo,180);waveAudio=source;waveStart=start;waveSeconds=length;
-     report(100,"Forme d’onde du passage de "+start+" à "+((long)start+length)+" s");
+     report(100,"Forme d’onde du passage de "+start+" à "+(start+durationUs/1000000.0)+" s");
     },null);
    });
   }
   LinearLayout settings=card();settings.addView(text("Durée de génération",18,WHITE,true));
   RadioGroup rg=new RadioGroup(this);rg.setOrientation(RadioGroup.HORIZONTAL);
-  for(int d:new int[]{5,10,15}){
-   RadioButton b=new RadioButton(this);b.setText(d+" s");b.setTextColor(WHITE);b.setId(d);rg.addView(b,new RadioGroup.LayoutParams(0,-2,1));
+  for(int d:new int[]{5,10,15,16}){
+   RadioButton b=new RadioButton(this);b.setText(d==16?"Auto":d+" s");b.setTextColor(WHITE);b.setId(d);rg.addView(b,new RadioGroup.LayoutParams(0,-2,1));
   }
-  rg.check(seconds);rg.setOnCheckedChangeListener((g,id)->{seconds=id;prefs.edit().putInt("seconds",id).apply();});settings.addView(rg);
+  rg.check(seconds==0?16:seconds);rg.setOnCheckedChangeListener((g,id)->{seconds=id==16?0:id;prefs.edit().putInt("seconds",seconds).apply();});settings.addView(rg);
+  settings.addView(text("Auto : durée commune restante, jusqu’à 15 s (ex. 9,8 s).",13,MUTED,false));
   settings.addView(text("Début vidéo (secondes)",14,MUTED,false));vStartView=number(videoStart);settings.addView(vStartView);
   settings.addView(text("Début audio (secondes)",14,MUTED,false));aStartView=number(audioStart);settings.addView(aStartView);
   space(settings,8);settings.addView(text("Moteur neuronal",16,WHITE,true));
@@ -243,7 +247,7 @@ public class MainActivity extends Activity {
    if(!busy)new AlertDialog.Builder(this).setTitle("Restaurer MuseTalk ?").setMessage("La version précédente sera vérifiée avant activation. Les projets et exports restent intacts.").setNegativeButton("Annuler",null).setPositiveButton("Restaurer",(d,w)->runTask("Vérification du modèle précédent",()->{models.rollback();report(100,"Modèle précédent restauré");},()->page=2)).show();
   });
   if(models.installed()||models.hasPrevious())addButton(m,"Supprimer le moteur installé",false,()->new AlertDialog.Builder(this).setTitle("Supprimer MuseTalk ?").setMessage("Les deux versions du moteur seront supprimées. Les vidéos et projets sont conservés.").setNegativeButton("Annuler",null).setPositiveButton("Supprimer",(d,w)->{if(!busy)runTask("Suppression du moteur",()->{models.deleteAll();prefs.edit().putBoolean("skipBundled",true).apply();report(100,"Modèles supprimés");},()->page=2);}).show());
-  LinearLayout p=card();statusPanel(p);if(busy)addButton(p,"Annuler le téléchargement",false,()->cancelCurrent());
+  LinearLayout p=card();statusPanel(p);if(busy)addButton(p,rendering?"Annuler le rendu":"Annuler le téléchargement",false,()->cancelCurrent());
  }
  private void settings(){
   heading("Paramètres");LinearLayout u=card();u.addView(text("Mise à jour automatique",20,WHITE,true));
@@ -289,7 +293,7 @@ public class MainActivity extends Activity {
   else{audio=uri;prefs.edit().putString("audio",uri.toString()).apply();}draw();
  }
  private void playAudio(Uri uri){
-  try{stopPlayback();audioPlayer=new MediaPlayer();audioPlayer.setDataSource(this,uri);final int start=audioStart,length=seconds;
+  try{stopPlayback();audioPlayer=new MediaPlayer();audioPlayer.setDataSource(this,uri);final int start=audioStart,length=seconds==0?15:seconds;
    audioPlayer.setOnPreparedListener(mp->{
     if(mp!=audioPlayer)return;
     long ms=(long)start*1000;
@@ -342,11 +346,13 @@ public class MainActivity extends Activity {
    if(!rendering&&busy)return;
    // If Android explicitly terminated the service, do not leave a permanently busy UI.
    if(!RenderService.activeOrStarting){
-    if(rendering||isFinishing())return;
+    if(isFinishing())return;
+    long now=SystemClock.elapsedRealtime();if(missingRenderSince==0)missingRenderSince=now;
+    if(now-missingRenderSince<10000){rendering=true;busy=true;return;}
     job.edit().putString("state","failed").putString("message","Rendu interrompu par Android. Relancer le projet.").commit();
     state="failed";
    }else{
-    boolean changed=!rendering;rendering=true;busy=true;seenJob=id;
+    missingRenderSince=0;boolean changed=!rendering;rendering=true;busy=true;seenJob=id;
     status=job.getString("message","Rendu local en cours");percent=job.getInt("percent",0);
     if(changed)draw();else{if(statusView!=null)statusView.setText(status);if(progress!=null){progress.setIndeterminate(false);progress.setProgress(percent);}}
     return;
@@ -354,7 +360,7 @@ public class MainActivity extends Activity {
   }
   if(rendering||!id.equals(seenJob)){
    if(busy&&!rendering)return;
-   rendering=false;busy=false;seenJob=id;
+   missingRenderSince=0;rendering=false;busy=false;seenJob=id;
    status=job.getString("message","Prêt");percent=job.getInt("percent",0);
    if("done".equals(state)){
     File f=new File(getFilesDir(),"exports/"+new File(job.getString("result","")).getName());
