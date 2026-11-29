@@ -182,9 +182,10 @@ public class MainActivity extends Activity {
  }
  private void modelPage(){
   heading("Moteurs IA locaux");
+  LinearLayout hardware=card();hardware.addView(text("Compatibilité matérielle",20,WHITE,true));hardware.addView(text(DeviceProfile.describe(this),14,MUTED,false));
   LinearLayout n=card();n.addView(text("NanoAvatar",20,WHITE,true));n.addView(text("Non disponible : binaire Snapdragon 7 Gen 3 non validé. Aucun moteur simulé.",14,MUTED,false));
   LinearLayout m=card();m.addView(text("MuseTalk 1.5",20,WHITE,true));
-  m.addView(text("Version : "+models.version()+"\nExécution neuronale ONNX locale. Paquet séparé de l'APK.",14,MUTED,false));
+  m.addView(text("Version : "+models.version()+"\nTaille installée : "+DeviceProfile.gib(models.activeBytes())+" Gio\nExécution neuronale ONNX locale. Paquet séparé de l'APK.",14,MUTED,false));
   addButton(m,"Installer un paquet IA ZIP",true,()->{
    if(busy)return;new AlertDialog.Builder(this).setTitle("Installer un modèle").setMessage("Importer uniquement un paquet de confiance. Vérification SHA-256 interne et chargement ONNX avant activation. Les poids ne sont pas fournis dans l'APK.").setNegativeButton("Annuler",null).setPositiveButton("Choisir",(d,w)->pick(PICK_MODEL,"application/zip")).show();
   });
@@ -256,7 +257,7 @@ public class MainActivity extends Activity {
    result=f;prefs.edit().putString("result",f.getName()).apply();
   },()->{page=1;toast("MP4 disponible");});
  }
- private void installModel(Uri uri){runTask("Vérification du paquet IA (peut être volumineux)",()->{models.install(uri);report(100,"Paquet installé ; rendu à valider");},()->page=2);}
+ private void installModel(Uri uri){runTask("Vérification du paquet IA (peut être volumineux)",()->{models.install(uri,cancellation);report(100,"Paquet installé ; rendu à valider");},()->page=2);}
  private void checkModel(){
   if(busy)return;final Updates.ModelRelease[] found=new Updates.ModelRelease[1];
   runTask("Recherche du moteur",()->{found[0]=Updates.model(this);report(100,"Catalogue vérifié");},()->{
@@ -264,7 +265,7 @@ public class MainActivity extends Activity {
    if(Updates.compareVersion(r.version,models.version())<=0){toast("Moteur déjà à jour");return;}
    new AlertDialog.Builder(this).setTitle("MuseTalk "+r.version).setMessage("Télécharger uniquement le moteur, sans changer l'APK ?").setNegativeButton("Annuler",null).setPositiveButton("Télécharger",(d,w)->{
     runTask("Téléchargement du modèle",()->{File f=new File(getCacheDir(),"model-download/musetalk.zip");
-     try{Updates.download(this,r.url,r.sha,f,ModelStore.MAX_BYTES,cancellation,p->report(p,"Téléchargement du moteur"));models.install(Uri.fromFile(f));report(100,"Moteur installé");}finally{f.delete();}
+     try{Updates.download(this,r.url,r.sha,f,ModelStore.MAX_BYTES,cancellation,p->report(p,"Téléchargement du moteur"));models.install(Uri.fromFile(f),cancellation);report(100,"Moteur installé");}finally{f.delete();}
     },()->page=2);
    }).show();
   });
