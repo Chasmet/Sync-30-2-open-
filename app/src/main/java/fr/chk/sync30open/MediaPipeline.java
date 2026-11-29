@@ -65,9 +65,11 @@ final class MediaPipeline {
    return (short)Math.max(-32768,Math.min(32767,Math.round(b.getFloat()*32767f)));
   }
   short[] resample(int target){
+   if(target<8000||target>192000)throw new IllegalArgumentException("Fréquence cible non prise en charge");
    short[] out=new short[target*seconds*2];int frames=stereo.length/2;
    for(int i=0;i<out.length/2;i++){
-    double p=i*rate/(double)target;int a=Math.min(frames-1,(int)p),b=Math.min(frames-1,a+1);double k=p-a;
+    // Promote before multiplication: i*rate overflows int on ordinary audio clips.
+    double p=Math.min(frames-1,(long)i*rate/(double)target);int a=(int)p,b=Math.min(frames-1,a+1);double k=p-a;
     for(int ch=0;ch<2;ch++)out[i*2+ch]=(short)Math.round(stereo[a*2+ch]*(1-k)+stereo[b*2+ch]*k);
    }return out;
   }
