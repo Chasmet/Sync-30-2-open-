@@ -2,7 +2,7 @@ name: Android offline neural validation
 on:
   push:
     branches: [android-development]
-    paths: ['.github/workflows/android-offline.yml','app/src/androidTest/**','tools/test_android_offline.sh','app/src/main/java/fr/chk/sync30open/MediaPipeline.java','app/src/main/java/fr/chk/sync30open/MuseTalk.java']
+    paths: ['.github/workflows/android-offline.yml','app/src/androidTest/**','tools/test_android_offline.sh','app/src/main/java/fr/chk/sync30open/MediaPipeline.java','app/src/main/java/fr/chk/sync30open/MuseTalk.java','app/src/main/java/fr/chk/sync30open/RenderService.java','app/src/main/java/fr/chk/sync30open/MainActivity.java','app/src/main/AndroidManifest.xml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -26,6 +26,11 @@ jobs:
           path: fixtures
           sparse-checkout: data
           persist-credentials: false
+      - name: Create a five-second public test montage with a one-second cutaway
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y ffmpeg
+          ffmpeg -hide_banner -loglevel error -i fixtures/data/video/sun.mp4 -t 5.2 -vf "drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill:enable='between(t,2,2.99)'" -an -c:v libx264 -pix_fmt yuv420p fixtures/cutaway.mp4
       - uses: actions/download-artifact@v4
         with:
           run-id: 46243505875
