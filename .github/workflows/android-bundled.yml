@@ -1,0 +1,75 @@
+name: Sync30 complete offline APK candidate
+on:
+  push:
+    branches: [android-development]
+    paths: ['.github/workflows/android-bundled.yml','tools/compact_bundled_model.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: sync30-full-offline
+  cancel-in-progress: true
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - run: pip install numpy==1.26.4 onnx==1.17.0 onnxruntime==1.20.1
+      - uses: actions/download-artifact@v4
+        with:
+          name: musetalk-reference-unvalidated
+          run-id: 46243505875
+          github-token: ${{ github.token }}
+          path: reference
+      - name: Verify original model package
+        run: |
+          cd reference
+          sha256sum -c musetalk-reference.zip.sha256
+          python -m zipfile -e musetalk-reference.zip model
+          rm musetalk-reference.zip
+      - name: Compact real neural models and verify numerical parity
+        run: |
+          python tools/compact_bundled_model.py --source reference/model --output app/src/main/assets/musetalk
+          rm -rf reference/model
+      - name: Compile full ARM64 APK including actual neural weights
+        run: ./gradlew --no-daemon testDebugUnitTest assembleDebug
+      - name: Verify actual APK signature and bundled model integrity
+        run: |
+          mkdir -p full
+          cp app/build/outputs/apk/debug/app-debug.apk full/Sync30-Open-complet.apk
+          cp app/src/main/assets/bundle-report.json full/
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs full/Sync30-Open-complet.apk
+          python - <<'PY'
+          import hashlib,json,pathlib,zipfile
+          p=pathlib.Path("full/Sync30-Open-complet.apk")
+          assert p.stat().st_size<2_000_000_000,"Release asset size limit"
+          with zipfile.ZipFile(p) as z:
+              base="assets/musetalk/"
+              m=json.loads(z.read(base+"manifest.json"))
+              for n,h in m["files"].items():
+                  assert z.getinfo(base+n).file_size==m["sizes"][n],n
+                  with z.open(base+n) as f:
+                      assert hashlib.file_digest(f,"sha256").hexdigest()==h,n
+              assert "lib/arm64-v8a/libonnxruntime.so" in z.namelist()
+          print("Actual APK bytes",p.stat().st_size)
+          PY
+          cd full
+          sha256sum Sync30-Open-complet.apk > Sync30-Open-complet.apk.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sync30-full-offline-candidate
+          path: full/
+          compression-level: 0
+          if-no-files-found: error
+      # Deliberately no release publication until offline Android, real device,
+      # licensing notices and permanent signing are validated.
