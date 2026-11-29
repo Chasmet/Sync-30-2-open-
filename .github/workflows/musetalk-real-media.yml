@@ -2,7 +2,7 @@ name: MuseTalk real-media validation
 on:
   push:
     branches: [android-development]
-    paths: ['.github/workflows/musetalk-real-media.yml','tools/test_real_media.py']
+    paths: ['.github/workflows/musetalk-real-media.yml','tools/test_real_media.py','tools/model_assets.py']
   workflow_dispatch:
 permissions:
   contents: read
@@ -39,17 +39,25 @@ jobs:
           sha256sum -c musetalk-reference.zip.sha256
           python -m zipfile -e musetalk-reference.zip model
           rm musetalk-reference.zip
-      - name: Download public upstream test media
+      - uses: actions/checkout@v4
+        with:
+          repository: TMElyralab/MuseTalk
+          ref: 2536eaf06b85f775d8e04b7fd81bf6699155a58d
+          path: fixtures
+          sparse-checkout: data
+          persist-credentials: false
+      - name: Verify exact public research fixtures
+        working-directory: fixtures
         run: |
-          mkdir -p fixtures
-          curl --fail --location --retry 3 https://raw.githubusercontent.com/TMElyralab/MuseTalk/main/data/video/yongen.mp4 -o fixtures/video.mp4
-          curl --fail --location --retry 3 https://raw.githubusercontent.com/TMElyralab/MuseTalk/main/data/audio/eng.wav -o fixtures/audio.wav
-          sha256sum fixtures/* | tee fixtures/checksums.txt
-          ffprobe -v error fixtures/video.mp4
-          ffprobe -v error fixtures/audio.wav
+          sha256sum data/video/sun.mp4 data/audio/eng.wav | tee checksums.txt
+          echo '9f240982090f4255a7589e3cd67b4219be7820f9eb9a7461fc915eb5f0c8e075  data/video/sun.mp4' | sha256sum -c -
+          echo '654dcbce843d70451d1123f7649a58bee11bb9dec9a7e835c05b1e367efb2078  data/audio/eng.wav' | sha256sum -c -
+      - name: Prepare media tools
+        run: |
+          if ! command -v ffprobe >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y ffmpeg; fi
       - name: Run real three-second neural video
         run: |
-          python tools/test_real_media.py --model reference/model --video fixtures/video.mp4 --audio fixtures/audio.wav --output evidence --seconds 3
+          python tools/test_real_media.py --model reference/model --video fixtures/data/video/sun.mp4 --audio fixtures/data/audio/eng.wav --output evidence --seconds 3
       - uses: actions/upload-artifact@v4
         with:
           name: musetalk-real-media-validation
@@ -59,3 +67,38 @@ jobs:
             evidence/report.json
             fixtures/checksums.txt
           if-no-files-found: error
+
+  components:
+    needs: validate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: musetalk-reference-unvalidated
+          run-id: 46243505875
+          github-token: ${{ github.token }}
+          path: reference
+      - name: Publish independent reference components and notices
+        run: |
+          set -euo pipefail
+          cd reference
+          sha256sum -c musetalk-reference.zip.sha256
+          cd ..
+          python tools/model_assets.py reference/musetalk-reference.zip assets
+          cp reference/provenance/source-revisions.json assets/
+          cp -R reference/provenance notices
+          cp /usr/share/common-licenses/Apache-2.0 notices/LICENSE-Apache-2.0
+          tar -czf assets/notices.tar.gz notices
+          tag="musetalk-reference-$(sha256sum assets/components.json | cut -c1-16)"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release download "$tag" --pattern components.json --dir previous
+            cmp previous/components.json assets/components.json
+          else
+            gh release create "$tag" assets/* --target "$GITHUB_SHA" --prerelease --latest=false --title 'MuseTalk 1.5 · référence CPU' --notes 'Poids ONNX expérimentaux pour Sync 30 Open. Test vidéo sur processeur Linux. Performances Android à vérifier. Notices et révisions jointes.'
+          fi
