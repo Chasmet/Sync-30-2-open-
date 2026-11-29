@@ -45,8 +45,10 @@ final class MediaPipeline {
  }
  static int integer(MediaFormat f,String name,int fallback){return f.containsKey(name)?f.getInteger(name):fallback;}
  static final class PCM {
-  final int rate,seconds;final short[] stereo;int copied;
-  PCM(int r,int s){if(r<8000||r>192000)throw new IllegalArgumentException("Fréquence audio non prise en charge");rate=r;seconds=s;stereo=new short[r*s*2];}
+  final int rate;final long durationUs;final short[] stereo;int copied;
+  PCM(int r,int s){this(r,s*1000000L);}
+  PCM(int r,long us){if(r<8000||r>192000||us<=0||us>15000000L)throw new IllegalArgumentException("Fréquence ou durée audio non prise en charge");rate=r;durationUs=us;stereo=new short[frameCount(r,us)*2];}
+  static int frameCount(int rate,long us){return (int)((rate*us+999999L)/1000000L);}
   void put(ByteBuffer bytes,long pts,long start,int channels,int encoding){
    if(channels<1||channels>8)throw new IllegalArgumentException("Canaux audio non pris en charge");
    if(encoding!=AudioFormat.ENCODING_PCM_16BIT&&encoding!=AudioFormat.ENCODING_PCM_FLOAT)throw new IllegalArgumentException("Format PCM non pris en charge");
@@ -56,7 +58,7 @@ final class MediaPipeline {
    while(bytes.remaining()>=channels*step){
     short left=sample(bytes,encoding),right=channels==1?left:sample(bytes,encoding);
     for(int c=2;c<channels;c++)sample(bytes,encoding);
-    if(at>=0&&at<rate*(long)seconds){int i=(int)at*2;stereo[i]=left;stereo[i+1]=right;copied++;}
+    if(at>=0&&at<stereo.length/2L){int i=(int)at*2;stereo[i]=left;stereo[i+1]=right;copied++;}
     at++;
    }
   }
@@ -66,7 +68,7 @@ final class MediaPipeline {
   }
   short[] resample(int target){
    if(target<8000||target>192000)throw new IllegalArgumentException("Fréquence cible non prise en charge");
-   short[] out=new short[target*seconds*2];int frames=stereo.length/2;
+   short[] out=new short[frameCount(target,durationUs)*2];int frames=stereo.length/2;
    for(int i=0;i<out.length/2;i++){
     // Promote before multiplication: i*rate overflows int on ordinary audio clips.
     double p=Math.min(frames-1,(long)i*rate/(double)target);int a=(int)p,b=Math.min(frames-1,a+1);double k=p-a;
@@ -79,22 +81,23 @@ final class MediaPipeline {
    return out;
   }
  }
- PCM audio(Uri uri,int audioStart,int seconds,AtomicBoolean cancel)throws Exception{
+ PCM audio(Uri uri,int audioStart,int seconds,AtomicBoolean cancel)throws Exception{return audioDuration(uri,audioStart,seconds*1000000L,cancel);}
+ PCM audioDuration(Uri uri,int audioStart,long durationUs,AtomicBoolean cancel)throws Exception{
   MediaExtractor x=new MediaExtractor();MediaCodec codec=null;boolean started=false;
   try{
    x.setDataSource(context,uri,null);
    int index=track(x,"audio/");x.selectTrack(index);
    MediaFormat f=x.getTrackFormat(index);String mime=f.getString(MediaFormat.KEY_MIME);
-   long start=audioStart*1000000L,end=start+seconds*1000000L;
+   long start=audioStart*1000000L,end=start+durationUs;
    x.seekTo(Math.max(0,start-1000000L),MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
    if("audio/raw".equals(mime)){
-    PCM out=new PCM(f.getInteger(MediaFormat.KEY_SAMPLE_RATE),seconds);
+    PCM out=new PCM(f.getInteger(MediaFormat.KEY_SAMPLE_RATE),durationUs);
     ByteBuffer buffer=ByteBuffer.allocate(2*1024*1024);
     while(x.getSampleTime()>=0&&x.getSampleTime()<end){
      guard(cancel);buffer.clear();int n=x.readSampleData(buffer,0);if(n<0)break;buffer.position(0);buffer.limit(n);
      out.put(buffer,x.getSampleTime(),start,f.getInteger(MediaFormat.KEY_CHANNEL_COUNT),integer(f,MediaFormat.KEY_PCM_ENCODING,AudioFormat.ENCODING_PCM_16BIT));x.advance();
     }
-    if(out.copied<out.rate*seconds*0.97)throw new IOException("Audio incomplet");return out;
+    if(out.copied<out.stereo.length/2.0*0.97)throw new IOException("Audio incomplet");return out;
    }
    codec=MediaCodec.createDecoderByType(mime);codec.configure(f,null,null,0);codec.start();started=true;
    boolean inEnd=false,outEnd=false;MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
@@ -110,7 +113,7 @@ final class MediaPipeline {
     if(j==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED){
      MediaFormat of=codec.getOutputFormat();int rate=of.getInteger(MediaFormat.KEY_SAMPLE_RATE);
      if(out!=null&&out.rate!=rate)throw new IOException("Changement de fréquence audio");
-     if(out==null)out=new PCM(rate,seconds);
+     if(out==null)out=new PCM(rate,durationUs);
      channels=of.getInteger(MediaFormat.KEY_CHANNEL_COUNT);encoding=integer(of,MediaFormat.KEY_PCM_ENCODING,AudioFormat.ENCODING_PCM_16BIT);last=System.nanoTime();
     }else if(j>=0){
      if(info.size>0&&out!=null){ByteBuffer b=codec.getOutputBuffer(j);b.position(info.offset);b.limit(info.offset+info.size);out.put(b.slice(),info.presentationTimeUs,start,channels,encoding);}
@@ -118,7 +121,7 @@ final class MediaPipeline {
     }
     if(System.nanoTime()-last>15000000000L)throw new IOException("Décodeur audio bloqué");
    }
-   if(out==null||out.copied<out.rate*seconds*0.97)throw new IOException("Audio décodé incomplet");return out;
+   if(out==null||out.copied<out.stereo.length/2.0*0.97)throw new IOException("Audio décodé incomplet");return out;
   }finally{if(codec!=null){if(started)try{codec.stop();}catch(Exception ignored){}codec.release();}x.release();}
  }
  private static final class Encoder implements AutoCloseable {
@@ -188,7 +191,7 @@ final class MediaPipeline {
     for(int j=0;j<n;j++)b.putShort(stereo[pos+j]);
     e.codec.queueInputBuffer(i,0,n*2,pos/2*1000000L/AAC_RATE,0);pos+=n;e.drain(0);
    }
-   e.finish(pcm.seconds*1000000L,cancel);
+   e.finish(pcm.durationUs,cancel);
   }
  }
  private static void combine(File v,File a,File out,long end,AtomicBoolean cancel)throws Exception{
@@ -230,8 +233,8 @@ final class MediaPipeline {
   return new Rect(Math.max(0,r.left-margin),Math.max(0,r.top),Math.min(w,r.right+margin),Math.min(h,r.bottom+bottom));
  }
  File render(Uri video,Uri audio,ClipSpec spec,File models,boolean preview,AtomicBoolean cancel,Progress progress)throws Exception{
-  spec.validate(duration(context,video),duration(context,audio),preview);
-  int seconds=spec.length(preview),frames=seconds*ClipSpec.FPS;
+  int frames=spec.resolveFrames(duration(context,video),duration(context,audio),preview);
+  long durationUs=spec.pts(frames);
   File temp=new File(context.getCacheDir(),"render-"+java.util.UUID.randomUUID());if(!temp.mkdirs())throw new IOException("Cache indisponible");
   File exportDir=new File(context.getFilesDir(),"exports");exportDir.mkdirs();
   File finalFile=new File(exportDir,(preview?"Apercu-":"Sync30-")+System.currentTimeMillis()+".mp4");
@@ -240,8 +243,8 @@ final class MediaPipeline {
   FaceDetector detector=FaceDetection.getClient(new FaceDetectorOptions.Builder().setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST).setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL).setMinFaceSize(0.08f).build());
   PowerManager.WakeLock lock=((PowerManager)context.getSystemService(Context.POWER_SERVICE)).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"Sync30:render");
   try{
-   lock.acquire(45*60*1000L);thermal(cancel);progress.report(2,"Décodage audio local");
-   PCM pcm=audio(audio,spec.audioStart,seconds,cancel);float[] samples=pcm.mono();
+   lock.acquire(3*60*60*1000L);thermal(cancel);progress.report(2,"Décodage audio local");
+   PCM pcm=audioDuration(audio,spec.audioStart,durationUs,cancel);float[] samples=pcm.mono();
    retriever.setDataSource(context,video);long start=spec.videoStart*1000000L;
    Bitmap first=retriever.getFrameAtTime(start,MediaMetadataRetriever.OPTION_CLOSEST);
    if(first==null)throw new IOException("Première image illisible");
@@ -300,12 +303,12 @@ final class MediaPipeline {
       progress.report(8+(int)(82L*(i+1)/frames),"Images "+(i+1)+"/"+frames+" · IA "+processed+" · originales "+skipped);
      }finally{frame.recycle();}
     }
-    encoder.finish(seconds*1000000L,cancel);
+    encoder.finish(durationUs,cancel);
    }finally{if(model!=null)model.close();}
    if(processed==0)throw new IOException("Aucun visage exploitable dans le passage sélectionné. Aucun rendu IA publié.");
    progress.report(93,"Encodage de la bande sonore");
    audioEncode(pcm,audioOnly,cancel);
-   progress.report(97,"Assemblage MP4");combine(videoOnly,audioOnly,partial,seconds*1000000L,cancel);
+   progress.report(97,"Assemblage MP4");combine(videoOnly,audioOnly,partial,durationUs,cancel);
    // Publish only after both streams and complete render succeeded.
    if(!partial.renameTo(finalFile)){try(InputStream in=new FileInputStream(partial);OutputStream out=new FileOutputStream(finalFile)){byte[] b=new byte[65536];int n;while((n=in.read(b))!=-1){guard(cancel);out.write(b,0,n);}}}
    progress.report(100,"Terminé · "+processed+" images IA · "+skipped+" images originales");return finalFile;
