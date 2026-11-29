@@ -2,8 +2,13 @@ name: Sync30 complete offline APK candidate
 on:
   push:
     branches: [android-development]
-    paths: ['.github/workflows/android-bundled.yml','tools/compact_bundled_model.py']
+    paths: ['.github/workflows/android-bundled.yml','tools/compact_bundled_model.py','app/src/main/java/**','app/src/main/AndroidManifest.xml','app/build.gradle']
   workflow_dispatch:
+    inputs:
+      allow_fresh_install:
+        description: 'Explicitly allow a temporary-signature fresh installation candidate (not an update)'
+        type: boolean
+        default: false
 permissions:
   contents: write
   actions: read
@@ -11,7 +16,13 @@ concurrency:
   group: sync30-full-offline
   cancel-in-progress: true
 jobs:
+  validate:
+    uses: ./.github/workflows/android-offline.yml
+    permissions:
+      contents: read
+      actions: read
   bundle:
+    needs: validate
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -48,7 +59,7 @@ jobs:
         run: |
           python tools/compact_bundled_model.py --source reference/model --output app/src/main/assets/musetalk
           rm -rf reference/model
-      # The candidate must include the new foreground render service and cutaway handling.
+      # Exact-commit offline validation precedes the full APK; perceptual quality and device speed remain separate gates.
       - name: Restore permanent signing key if configured
         env:
           KEYSTORE_BASE64: ${{ secrets.SYNC_KEYSTORE_BASE64 }}
@@ -102,7 +113,8 @@ jobs:
           path: full/
           compression-level: 0
           if-no-files-found: error
-      - name: Attach direct APK download for explicit fresh-install testing
+      - name: Attach direct APK download for explicitly authorized fresh-install testing
+        if: env.SYNC_KEYSTORE != '' || (github.event_name == 'workflow_dispatch' && inputs.allow_fresh_install == true)
         run: |
           set -euo pipefail
           # User requested a complete fresh installation after uninstalling the previous debug build.
