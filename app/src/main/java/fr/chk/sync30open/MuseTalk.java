@@ -19,12 +19,24 @@ final class MuseTalk implements AutoCloseable {
    return ENV.createSession(f.getAbsolutePath(),opt);
   }
  }
+ private static void validateTensor(NodeInfo node,long[] shape,String name)throws IOException{
+  if(node==null||!(node.getInfo() instanceof TensorInfo))throw new IOException("Tenseur ONNX absent: "+name);
+  TensorInfo info=(TensorInfo)node.getInfo();
+  if(info.type!=OnnxJavaType.FLOAT||!Arrays.equals(info.getShape(),shape))
+   throw new IOException("Type ou dimensions ONNX incompatibles: "+name+" "+Arrays.toString(info.getShape()));
+ }
  static void validateGraphs(File dir)throws Exception{
   String[][] inputs={{"mel"},{"image"},{"latent","prompt"},{"latent"}};
+  long[][][] inputShapes={{{1,80,3000}},{{1,3,256,256}},{{1,8,32,32},{1,50,384}},{{1,4,32,32}}};
   String[] models={"audio.onnx","encode.onnx","predict.onnx","decode.onnx"};
+  String[] outputs={"hidden","latent","prediction","rgb"};
+  long[][] outputShapes={{1,1500,5,384},{1,8,32,32},{1,4,32,32},{1,3,256,256}};
   for(int i=0;i<models.length;i++)try(OrtSession session=open(new File(dir,models[i]))){
-   if(!session.getInputNames().equals(new HashSet<>(Arrays.asList(inputs[i])))||session.getOutputNames().size()!=1)
+   if(!session.getInputNames().equals(new HashSet<>(Arrays.asList(inputs[i])))||!session.getOutputNames().equals(Collections.singleton(outputs[i])))
     throw new IOException("Contrat ONNX incorrect: "+models[i]);
+   Map<String,NodeInfo> in=session.getInputInfo(),out=session.getOutputInfo();
+   for(int j=0;j<inputs[i].length;j++)validateTensor(in.get(inputs[i][j]),inputShapes[i][j],models[i]+"/"+inputs[i][j]);
+   validateTensor(out.get(outputs[i]),outputShapes[i],models[i]+"/"+outputs[i]);
   }
  }
  MuseTalk(File dir,float[] audio)throws Exception{
