@@ -30,7 +30,9 @@ public class MainActivity extends Activity {
  private final ExecutorService executor=Executors.newSingleThreadExecutor();
  private AtomicBoolean cancellation=new AtomicBoolean();
  private boolean busy,checking,installPermission;
- private Uri video,audio;
+ private Uri video,audio,waveAudio;
+ private float[] wavePeaks;
+ private int waveStart,waveSeconds;
  private File result,pendingApk;
  private VideoView player;
  private MediaPlayer audioPlayer;
@@ -137,7 +139,21 @@ public class MainActivity extends Activity {
   LinearLayout input=card();input.addView(text("Vidéo originale",18,WHITE,true));showVideo(input,video);
   addButton(input,name(video,"Importer une vidéo"),false,()->pick(PICK_VIDEO,"video/*"));
   addButton(input,name(audio,"Importer un audio"),false,()->pick(PICK_AUDIO,"audio/*"));
-  if(audio!=null)addButton(input,"Écouter l'audio",false,()->playAudio(audio));
+  if(audio!=null){
+   addButton(input,"Écouter l’audio sélectionné",false,()->{try{saveStarts();playAudio(audio);}catch(IllegalArgumentException e){toast(e.getMessage());}});
+   if(audio.equals(waveAudio)&&waveStart==audioStart&&waveSeconds==seconds&&wavePeaks!=null)
+    input.addView(new WaveformView(this,wavePeaks),new LinearLayout.LayoutParams(-1,dp(56)));
+   addButton(input,"Afficher la forme d’onde du passage",false,()->{
+    if(busy)return;
+    try{saveStarts();}catch(IllegalArgumentException e){toast(e.getMessage());return;}
+    final int start=audioStart,length=seconds;final Uri source=audio;
+    runTask("Lecture du passage audio",()->{
+     MediaPipeline.PCM pcm=new MediaPipeline(this).audio(source,start,length,cancellation);
+     wavePeaks=WaveformView.peaks(pcm.stereo,180);waveAudio=source;waveStart=start;waveSeconds=length;
+     report(100,"Forme d’onde du passage de "+start+" à "+((long)start+length)+" s");
+    },null);
+   });
+  }
   LinearLayout settings=card();settings.addView(text("Durée de génération",18,WHITE,true));
   RadioGroup rg=new RadioGroup(this);rg.setOrientation(RadioGroup.HORIZONTAL);
   for(int d:new int[]{5,10,15}){
@@ -154,7 +170,7 @@ public class MainActivity extends Activity {
    public void onItemSelected(android.widget.AdapterView<?> p,View v,int i,long id){engine=i==0?"musetalk15":"nanoavatar";prefs.edit().putString("engine",engine).apply();}
    public void onNothingSelected(android.widget.AdapterView<?> p){}
   });settings.addView(spin);
-  settings.addView(text("Sortie MP4 • 25 images/s • jusqu'à 1080p",13,MUTED,false));
+  settings.addView(text("Sortie MP4 • 25 images/s • "+(prefs.getBoolean("export720",false)?"720p":"1080p"),13,MUTED,false));
   LinearLayout actions=card();statusPanel(actions);
   addButton(actions,"Prévisualiser 3 secondes",false,()->render(true));
   addButton(actions,"Démarrer la synchronisation",true,()->render(false));
@@ -162,12 +178,38 @@ public class MainActivity extends Activity {
   if(result!=null&&result.isFile()){
    LinearLayout r=card();r.addView(text("Résultat : "+result.getName(),17,WHITE,true));
    // Keep a single player instance for lifecycle cleanup.
-   addButton(r,"Lire / comparer le résultat",false,()->{
+   addButton(r,"Comparer l’original et le rendu",false,()->compareResult());
+   addButton(r,"Ouvrir le MP4 dans un lecteur",false,()->{
     stopPlayback();Intent i=new Intent(Intent.ACTION_VIEW).setDataAndType(FileProvider.getUriForFile(this,getPackageName()+".files",result),"video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);try{startActivity(i);}catch(Exception ex){toast("Aucun lecteur vidéo disponible");}
    });
    addButton(r,"Enregistrer dans la galerie",true,()->saveExport());
    addButton(r,"Partager le MP4",false,()->share());
   }
+ }
+ private void compareResult(){
+  stopPlayback();
+  final File output=result;
+  String stored=prefs.getString("source:"+output.getName(),null);
+  if(stored==null){toast("Source originale non enregistrée pour cet ancien rendu");return;}
+  Uri original=Uri.parse(stored);
+  int offset=prefs.getInt("offset:"+output.getName(),0);
+  LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);
+  VideoView screen=new VideoView(this);box.addView(screen,new LinearLayout.LayoutParams(-1,dp(255)));
+  android.widget.ToggleButton toggle=new android.widget.ToggleButton(this);
+  toggle.setTextOn("Résultat IA");toggle.setTextOff("Original");toggle.setChecked(false);toggle.setText("Original");box.addView(toggle);
+  int[] previousBase={offset};
+  Runnable change=()->{
+   int delta=Math.max(0,screen.getCurrentPosition()-previousBase[0]);
+   int length=prefs.getInt("length:"+output.getName(),3)*1000;
+   if(delta>=length)delta=0;
+   previousBase[0]=toggle.isChecked()?0:offset;
+   final int position=previousBase[0]+delta;
+   screen.setOnPreparedListener(mp->{screen.seekTo(position);screen.start();});
+   screen.setVideoURI(toggle.isChecked()?Uri.fromFile(output):original);
+  };
+  toggle.setOnCheckedChangeListener((b,on)->change.run());
+  AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Comparaison avant / après").setView(box).setPositiveButton("Fermer",null).create();
+  dialog.setOnDismissListener(d->screen.stopPlayback());dialog.show();change.run();
  }
  private EditText number(int initial){EditText e=new EditText(this);e.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);e.setSingleLine(true);e.setText(String.valueOf(initial));e.setTextColor(WHITE);return e;}
  private void saveStarts(){
@@ -183,13 +225,13 @@ public class MainActivity extends Activity {
  private void modelPage(){
   heading("Moteurs IA locaux");
   LinearLayout hardware=card();hardware.addView(text("Compatibilité matérielle",20,WHITE,true));hardware.addView(text(DeviceProfile.describe(this),14,MUTED,false));
-  LinearLayout n=card();n.addView(text("NanoAvatar",20,WHITE,true));n.addView(text("Non disponible : binaire Snapdragon 7 Gen 3 non validé. Aucun moteur simulé.",14,MUTED,false));
+  LinearLayout n=card();n.addView(text("NanoAvatar",20,WHITE,true));n.addView(text("Poids labiaux sous licence CC BY-NC 4.0. Le générateur compatible avec cet appareil reste indisponible.",14,MUTED,false));
   LinearLayout m=card();m.addView(text("MuseTalk 1.5",20,WHITE,true));
   m.addView(text("Version : "+models.version()+"\nTaille installée : "+DeviceProfile.gib(models.activeBytes())+" Gio\nExécution neuronale ONNX locale. Paquet séparé de l'APK.",14,MUTED,false));
-  addButton(m,"Installer un paquet IA ZIP",true,()->{
+  addButton(m,"Importer un modèle depuis un ZIP",false,()->{
    if(busy)return;new AlertDialog.Builder(this).setTitle("Installer un modèle").setMessage("Importer uniquement un paquet de confiance. Vérification SHA-256 interne et chargement ONNX avant activation. Les poids ne sont pas fournis dans l'APK.").setNegativeButton("Annuler",null).setPositiveButton("Choisir",(d,w)->pick(PICK_MODEL,"application/zip")).show();
   });
-  addButton(m,"Rechercher une mise à jour du moteur",false,()->checkModel());
+  addButton(m,models.installed()?"Vérifier les mises à jour du modèle":"Télécharger MuseTalk",true,()->checkModel());
   if(models.hasPrevious())addButton(m,"Restaurer le modèle précédent",false,()->{
    if(!busy)new AlertDialog.Builder(this).setTitle("Restaurer MuseTalk ?").setMessage("La version précédente sera vérifiée avant activation. Les projets et exports restent intacts.").setNegativeButton("Annuler",null).setPositiveButton("Restaurer",(d,w)->runTask("Vérification du modèle précédent",()->{models.rollback();report(100,"Modèle précédent restauré");},()->page=2)).show();
   });
@@ -210,6 +252,18 @@ public class MainActivity extends Activity {
   statusPanel(u);if(busy)addButton(u,"Annuler",false,()->cancellation.set(true));
   LinearLayout s=card();s.addView(text("Traitement hors ligne",19,WHITE,true));s.addView(text("Le réseau ne sert qu'aux mises à jour. Le rendu est local. Les modèles et exports sont conservés lors des mises à jour compatibles.",14,MUTED,false));
   addButton(s,"Gérer les moteurs IA",false,()->{if(!busy){page=2;draw();}});
+  Switch eco=new Switch(this);eco.setText("Économie de batterie · un seul cœur IA");eco.setChecked(prefs.getBoolean("eco",false));s.addView(eco);
+  eco.setOnCheckedChangeListener((b,on)->prefs.edit().putBoolean("eco",on).apply());
+  Switch res=new Switch(this);res.setText("Limiter l’export à 720p");res.setChecked(prefs.getBoolean("export720",false));s.addView(res);
+  res.setOnCheckedChangeListener((b,on)->prefs.edit().putBoolean("export720",on).apply());
+  addButton(s,"Vider le cache temporaire",false,()->{
+   if(!busy)runTask("Nettoyage du cache",()->{
+    for(String dir:new String[]{"model-download","updates"})ModelStore.remove(new File(getCacheDir(),dir));
+    File[] renders=getCacheDir().listFiles((d,name)->name.startsWith("render-"));
+    if(renders!=null)for(File f:renders)ModelStore.remove(f);
+    pendingApk=null;report(100,"Cache vidé");
+   },null);
+  });
   LinearLayout about=card();about.addView(text("À propos",19,WHITE,true));about.addView(text("Sync 30 Open — version de développement. MuseTalk nécessite un paquet vérifié. Aucun rendu n'est garanti avant validation matérielle.",14,MUTED,false));
  }
  private void pick(int code,String type){
@@ -228,7 +282,18 @@ public class MainActivity extends Activity {
   else{audio=uri;prefs.edit().putString("audio",uri.toString()).apply();}draw();
  }
  private void playAudio(Uri uri){
-  try{stopPlayback();audioPlayer=new MediaPlayer();audioPlayer.setDataSource(this,uri);audioPlayer.setOnPreparedListener(MediaPlayer::start);audioPlayer.prepareAsync();}catch(Exception e){toast("Audio illisible : "+e.getMessage());}
+  try{stopPlayback();audioPlayer=new MediaPlayer();audioPlayer.setDataSource(this,uri);final int start=audioStart,length=seconds;
+   audioPlayer.setOnPreparedListener(mp->{
+    if(mp!=audioPlayer)return;
+    long ms=(long)start*1000;
+    if(ms>=mp.getDuration()){toast("Début situé après la fin de l’audio");stopPlayback();return;}
+    mp.setOnSeekCompleteListener(ready->{
+     if(ready!=audioPlayer)return;
+     ready.start();
+     new Handler(Looper.getMainLooper()).postDelayed(()->{if(audioPlayer==ready)stopPlayback();},length*1000L);
+    });
+    mp.seekTo((int)ms);
+   });audioPlayer.prepareAsync();}catch(Exception e){toast("Audio illisible : "+e.getMessage());}
  }
  private interface Task{void run()throws Exception;}
  private void runTask(String initial,Task task,Runnable finished){
@@ -254,7 +319,9 @@ public class MainActivity extends Activity {
   final Uri v=video,a=audio;
   runTask("Préparation de l'IA locale",()->{
    File f=new MediaPipeline(this).render(v,a,spec,models.active(),preview,cancellation,this::report);
-   result=f;prefs.edit().putString("result",f.getName()).apply();
+   result=f;prefs.edit().putString("result",f.getName()).putString("source:"+f.getName(),v.toString())
+    .putInt("offset:"+f.getName(),(int)Math.min(Integer.MAX_VALUE,(long)spec.videoStart*1000))
+    .putInt("length:"+f.getName(),spec.length(preview)).apply();
   },()->{page=1;toast("MP4 disponible");});
  }
  private void installModel(Uri uri){runTask("Vérification du paquet IA (peut être volumineux)",()->{models.install(uri,cancellation);report(100,"Paquet installé ; rendu à valider");},()->page=2);}
@@ -263,8 +330,12 @@ public class MainActivity extends Activity {
   runTask("Recherche du moteur",()->{found[0]=Updates.model(this);report(100,"Catalogue vérifié");},()->{
    Updates.ModelRelease r=found[0];if(r==null){toast("Aucun paquet compatible publié");return;}
    if(Updates.compareVersion(r.version,models.version())<=0){toast("Moteur déjà à jour");return;}
-   new AlertDialog.Builder(this).setTitle("MuseTalk "+r.version).setMessage("Télécharger uniquement le moteur, sans changer l'APK ?").setNegativeButton("Annuler",null).setPositiveButton("Télécharger",(d,w)->{
+   new AlertDialog.Builder(this).setTitle("MuseTalk "+r.version).setMessage("Modèle CPU de référence · "+android.text.format.Formatter.formatFileSize(this,r.bytes)+". Performances sur cet appareil à vérifier. Les fichiers inchangés sont réutilisés.").setNegativeButton("Annuler",null).setPositiveButton("Télécharger",(d,w)->{
     runTask("Téléchargement du modèle",()->{File f=new File(getCacheDir(),"model-download/musetalk.zip");
+     if(r.components){
+      models.installComponents(r,cancellation,p->report(p,"Installation MuseTalk · "+p+" %"));
+      report(100,"MuseTalk installé");return;
+     }
      try{Updates.download(this,r.url,r.sha,f,ModelStore.MAX_BYTES,cancellation,p->report(p,"Téléchargement du moteur"));models.install(Uri.fromFile(f),cancellation);report(100,"Moteur installé");}finally{f.delete();}
     },()->page=2);
    }).show();

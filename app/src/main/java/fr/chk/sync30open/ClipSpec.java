@@ -8,7 +8,10 @@ final class ClipSpec {
   if(videoStart<0 || audioStart<0) throw new IllegalArgumentException("Début négatif");
   this.seconds=seconds; this.videoStart=videoStart; this.audioStart=audioStart;
  }
- void validate(long videoMs,long audioMs) {
+ void validate(long videoMs,long audioMs) {validate(videoMs,audioMs,false);}
+ int length(boolean preview){return preview?3:seconds;}
+ void validate(long videoMs,long audioMs,boolean preview) {
+  int seconds=length(preview);
   if((videoStart+(long)seconds)*1000>videoMs || (audioStart+(long)seconds)*1000>audioMs)
    throw new IllegalArgumentException("Médias trop courts pour cette durée et ces points de départ.");
  }

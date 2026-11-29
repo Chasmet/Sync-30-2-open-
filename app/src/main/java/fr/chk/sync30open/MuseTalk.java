@@ -12,9 +12,9 @@ final class MuseTalk implements AutoCloseable {
  private static final OrtEnvironment ENV=OrtEnvironment.getEnvironment();
  private OrtSession encoder,predictor,decoder;
  private float[] hidden;
- private static OrtSession open(File f)throws OrtException {
+ private static OrtSession open(File f,int threads)throws OrtException {
   try(OrtSession.SessionOptions opt=new OrtSession.SessionOptions()){
-   opt.setIntraOpNumThreads(3);opt.setInterOpNumThreads(1);
+   opt.setIntraOpNumThreads(threads);opt.setInterOpNumThreads(1);
    opt.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT);
    return ENV.createSession(f.getAbsolutePath(),opt);
   }
@@ -31,7 +31,7 @@ final class MuseTalk implements AutoCloseable {
   String[] models={"audio.onnx","encode.onnx","predict.onnx","decode.onnx"};
   String[] outputs={"hidden","latent","prediction","rgb"};
   long[][] outputShapes={{1,1500,5,384},{1,8,32,32},{1,4,32,32},{1,3,256,256}};
-  for(int i=0;i<models.length;i++)try(OrtSession session=open(new File(dir,models[i]))){
+  for(int i=0;i<models.length;i++)try(OrtSession session=open(new File(dir,models[i]),1)){
    if(!session.getInputNames().equals(new HashSet<>(Arrays.asList(inputs[i])))||!session.getOutputNames().equals(Collections.singleton(outputs[i])))
     throw new IOException("Contrat ONNX incorrect: "+models[i]);
    Map<String,NodeInfo> in=session.getInputInfo(),out=session.getOutputInfo();
@@ -39,13 +39,13 @@ final class MuseTalk implements AutoCloseable {
    validateTensor(out.get(outputs[i]),outputShapes[i],models[i]+"/"+outputs[i]);
   }
  }
- MuseTalk(File dir,float[] audio)throws Exception{
+ MuseTalk(File dir,float[] audio,int threads)throws Exception{
   try{
    float[] mel=mel(audio,new File(dir,"mel.bin"));
-   try(OrtSession whisper=open(new File(dir,"audio.onnx"))){
+   try(OrtSession whisper=open(new File(dir,"audio.onnx"),threads)){
     hidden=run(whisper,new String[]{"mel"},new float[][]{mel},new long[][]{{1,80,3000}},1500*5*384);
    }
-   encoder=open(new File(dir,"encode.onnx"));predictor=open(new File(dir,"predict.onnx"));decoder=open(new File(dir,"decode.onnx"));
+   encoder=open(new File(dir,"encode.onnx"),threads);predictor=open(new File(dir,"predict.onnx"),threads);decoder=open(new File(dir,"decode.onnx"),threads);
   }catch(Exception e){close();throw e;}
  }
  private static float[] run(OrtSession s,String[] names,float[][] data,long[][] shapes,int size)throws Exception{

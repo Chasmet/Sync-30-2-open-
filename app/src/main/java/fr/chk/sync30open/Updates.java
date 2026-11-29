@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class Updates {
  static final String REPO="Chasmet/Sync-30-2-open-";
  static final String LATEST="https://api.github.com/repos/"+REPO+"/releases/latest";
- static final String CATALOG="https://raw.githubusercontent.com/"+REPO+"/main/models/catalog.json";
+ static final String CATALOG="https://raw.githubusercontent.com/"+REPO+(BuildConfig.DEBUG?"/android-development/":"/main/")+"models/catalog.json";
  static final String PREFS="sync30";
  interface Progress{void update(int percent);}
  static class Release{
@@ -22,8 +22,8 @@ final class Updates {
   Release(int c,String n,String a,String s){code=c;notes=n;apk=a;sha=s;}
  }
  static class ModelRelease{
-  final String version,url,sha;
-  ModelRelease(String v,String u,String s){version=v;url=u;sha=s;}
+  final String version,url,sha; final long bytes; final boolean components;
+  ModelRelease(String v,String u,String s,long size,boolean split){version=v;url=u;sha=s;bytes=size;components=split;}
  }
  static boolean wifi(Context c){
   ConnectivityManager m=(ConnectivityManager)c.getSystemService(Context.CONNECTIVITY_SERVICE);
@@ -85,7 +85,7 @@ final class Updates {
    JSONObject j=a.getJSONObject(i);if(!"musetalk15".equals(j.getString("engine")))continue;
    String version=j.getString("version"),sha=j.getString("sha256");
    if(!version.matches("[0-9]+\\.[0-9]+\\.[0-9]+")||!sha.matches("[a-fA-F0-9]{64}"))throw new IOException("Catalogue invalide");
-   if(best==null||compareVersion(version,best.version)>0)best=new ModelRelease(version,j.getString("url"),sha);
+   if(best==null||compareVersion(version,best.version)>0)best=new ModelRelease(version,j.getString("url"),sha,j.optLong("bytes",0),"components".equals(j.optString("format")));
   }
   return best;
  }

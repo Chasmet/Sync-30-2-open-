@@ -1,1 +1,13 @@
-{"schema":1,"models":[],"note":"No verified Android engine package published yet."}
+{
+  "schema": 1,
+  "models": [
+    {
+      "engine": "musetalk15",
+      "version": "0.1.2",
+      "bytes": 3768798124,
+      "format": "components",
+      "sha256": "6bb4822067d180d6092ad86752e869289d38cbfd05b328d5e1a71838e03f2314",
+      "url": "https://github.com/Chasmet/Sync-30-2-open-/releases/download/musetalk-reference-6bb4822067d180d6/components.json"
+    }
+  ]
+}

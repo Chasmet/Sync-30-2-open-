@@ -93,7 +93,7 @@ final class ModelStore {
  synchronized void install(Uri uri,AtomicBoolean cancel)throws Exception{
   recover();if(swap().exists())throw new IOException("Récupération du moteur incomplète");
   File stage=new File(root,"stage-"+UUID.randomUUID());if(!stage.mkdirs())throw new IOException("Stockage inaccessible");
-  File backup=new File(root,"previous");
+
   try{
    long total=0;Set<String> seen=new HashSet<>();
    try(InputStream in=context.getContentResolver().openInputStream(uri);ZipInputStream zip=new ZipInputStream(new BufferedInputStream(in))){
@@ -112,6 +112,21 @@ final class ModelStore {
      }zip.closeEntry();
     }
    }
+   activate(stage,cancel);
+  }finally{remove(stage);}
+ }
+ synchronized void installComponents(Updates.ModelRelease release,AtomicBoolean cancel,Updates.Progress progress)throws Exception{
+  recover();
+  if(swap().exists())throw new IOException("Récupération du moteur incomplète");
+  File stage=new File(root,"stage-"+UUID.randomUUID());
+  if(!stage.mkdirs())throw new IOException("Stockage inaccessible");
+  try{
+   ModelComponents.fetch(context,release,stage,active(),cancel,progress);
+   activate(stage,cancel);
+  }finally{remove(stage);}
+ }
+ private void activate(File stage,AtomicBoolean cancel)throws Exception{
+   File backup=previous();
    MediaPipeline.guard(cancel);
    validate(stage,true);
    // Test actual ONNX graph loading and tensor contracts before activation.
@@ -126,7 +141,6 @@ final class ModelStore {
     throw new IOException("Activation impossible");
    }
    // Retain previous validated model for rollback, independent of the APK.
-  }finally{remove(stage);}
  }
  static void remove(File f){File[] children=f.listFiles();if(children!=null)for(File child:children)remove(child);if(f.exists())f.delete();}
 }

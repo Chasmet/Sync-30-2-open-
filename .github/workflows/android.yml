@@ -29,10 +29,11 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
-      - run: gradle wrapper --gradle-version 8.7
       - run: ./gradlew --no-daemon testDebugUnitTest assembleDebug
+      - name: Check release signing configuration
+        env:
+          CONFIGURED: ${{ secrets.SYNC_KEYSTORE_BASE64 != '' && secrets.SYNC_STORE_PASSWORD != '' && secrets.SYNC_KEY_ALIAS != '' && secrets.SYNC_KEY_PASSWORD != '' }}
+        run: echo "Permanent signing configuration complete=$CONFIGURED" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: sync30-debug
@@ -66,8 +67,6 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
       - name: Restore permanent signing identity from protected CI secrets
         env:
           KEYSTORE_BASE64: ${{ secrets.SYNC_KEYSTORE_BASE64 }}
@@ -80,7 +79,6 @@ jobs:
           echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/sync30.jks"
           chmod 600 "$RUNNER_TEMP/sync30.jks"
           echo "SYNC_KEYSTORE=$RUNNER_TEMP/sync30.jks" >> "$GITHUB_ENV"
-      - run: gradle wrapper --gradle-version 8.7
       - run: ./gradlew --no-daemon testReleaseUnitTest assembleRelease
       - name: Verify signed APK and compatible previous certificate
         run: |

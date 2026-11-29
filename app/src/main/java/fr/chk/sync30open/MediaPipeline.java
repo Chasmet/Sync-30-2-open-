@@ -77,22 +77,22 @@ final class MediaPipeline {
    return out;
   }
  }
- PCM audio(Uri uri,ClipSpec spec,AtomicBoolean cancel)throws Exception{
+ PCM audio(Uri uri,int audioStart,int seconds,AtomicBoolean cancel)throws Exception{
   MediaExtractor x=new MediaExtractor();MediaCodec codec=null;boolean started=false;
   try{
    x.setDataSource(context,uri,null);
    int index=track(x,"audio/");x.selectTrack(index);
    MediaFormat f=x.getTrackFormat(index);String mime=f.getString(MediaFormat.KEY_MIME);
-   long start=spec.audioStart*1000000L,end=start+spec.seconds*1000000L;
+   long start=audioStart*1000000L,end=start+seconds*1000000L;
    x.seekTo(Math.max(0,start-1000000L),MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
    if("audio/raw".equals(mime)){
-    PCM out=new PCM(f.getInteger(MediaFormat.KEY_SAMPLE_RATE),spec.seconds);
+    PCM out=new PCM(f.getInteger(MediaFormat.KEY_SAMPLE_RATE),seconds);
     ByteBuffer buffer=ByteBuffer.allocate(2*1024*1024);
     while(x.getSampleTime()>=0&&x.getSampleTime()<end){
      guard(cancel);buffer.clear();int n=x.readSampleData(buffer,0);if(n<0)break;buffer.position(0);buffer.limit(n);
      out.put(buffer,x.getSampleTime(),start,f.getInteger(MediaFormat.KEY_CHANNEL_COUNT),integer(f,MediaFormat.KEY_PCM_ENCODING,AudioFormat.ENCODING_PCM_16BIT));x.advance();
     }
-    if(out.copied<out.rate*spec.seconds*0.97)throw new IOException("Audio incomplet");return out;
+    if(out.copied<out.rate*seconds*0.97)throw new IOException("Audio incomplet");return out;
    }
    codec=MediaCodec.createDecoderByType(mime);codec.configure(f,null,null,0);codec.start();started=true;
    boolean inEnd=false,outEnd=false;MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
@@ -108,7 +108,7 @@ final class MediaPipeline {
     if(j==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED){
      MediaFormat of=codec.getOutputFormat();int rate=of.getInteger(MediaFormat.KEY_SAMPLE_RATE);
      if(out!=null&&out.rate!=rate)throw new IOException("Changement de fréquence audio");
-     if(out==null)out=new PCM(rate,spec.seconds);
+     if(out==null)out=new PCM(rate,seconds);
      channels=of.getInteger(MediaFormat.KEY_CHANNEL_COUNT);encoding=integer(of,MediaFormat.KEY_PCM_ENCODING,AudioFormat.ENCODING_PCM_16BIT);last=System.nanoTime();
     }else if(j>=0){
      if(info.size>0&&out!=null){ByteBuffer b=codec.getOutputBuffer(j);b.position(info.offset);b.limit(info.offset+info.size);out.put(b.slice(),info.presentationTimeUs,start,channels,encoding);}
@@ -116,7 +116,7 @@ final class MediaPipeline {
     }
     if(System.nanoTime()-last>15000000000L)throw new IOException("Décodeur audio bloqué");
    }
-   if(out==null||out.copied<out.rate*spec.seconds*0.97)throw new IOException("Audio décodé incomplet");return out;
+   if(out==null||out.copied<out.rate*seconds*0.97)throw new IOException("Audio décodé incomplet");return out;
   }finally{if(codec!=null){if(started)try{codec.stop();}catch(Exception ignored){}codec.release();}x.release();}
  }
  private static final class Encoder implements AutoCloseable {
@@ -159,8 +159,8 @@ final class MediaPipeline {
   @Override public void close(){try{codec.stop();}catch(Exception ignored){}codec.release();try{if(muxStarted)muxer.stop();}finally{muxer.release();}}
  }
  private static int byteRange(int v){return Math.max(0,Math.min(255,v));}
- private static void writeYuv(Image image,Bitmap frame)throws IOException{
-  int w=frame.getWidth(),h=frame.getHeight();int[] p=new int[w*h];frame.getPixels(p,0,w,0,0,w,h);
+ private static void writeYuv(Image image,Bitmap frame,int[] p)throws IOException{
+  int w=frame.getWidth(),h=frame.getHeight();frame.getPixels(p,0,w,0,0,w,h);
   Image.Plane[] planes=image.getPlanes();
   if(planes.length!=3)throw new IOException("Encodeur YUV incompatible");
   for(int plane=0;plane<3;plane++){
@@ -207,7 +207,7 @@ final class MediaPipeline {
     info.set(0,size,src.getSampleTime(),(src.getSampleFlags()&MediaExtractor.SAMPLE_FLAG_SYNC)!=0?MediaCodec.BUFFER_FLAG_KEY_FRAME:0);
     b.position(0);b.limit(size);m.writeSampleData(video?vt:at,b,info);if(video)nv++;else na++;src.advance();
    }
-   if(nv==0||na==0)throw new IOException("Export sans vidéo ou audio");
+   if(nv!=end*ClipSpec.FPS/1000000L||na==0)throw new IOException("Export sans vidéo ou audio");
   }finally{vx.release();ax.release();if(m!=null){try{if(started)m.stop();}finally{m.release();}}}
  }
  private static Rect cropRect(Face face,int w,int h){
@@ -228,8 +228,8 @@ final class MediaPipeline {
   return new Rect(Math.max(0,r.left-margin),Math.max(0,r.top),Math.min(w,r.right+margin),Math.min(h,r.bottom+bottom));
  }
  File render(Uri video,Uri audio,ClipSpec spec,File models,boolean preview,AtomicBoolean cancel,Progress progress)throws Exception{
-  spec.validate(duration(context,video),duration(context,audio));
-  int seconds=preview?3:spec.seconds,frames=seconds*ClipSpec.FPS;
+  spec.validate(duration(context,video),duration(context,audio),preview);
+  int seconds=spec.length(preview),frames=seconds*ClipSpec.FPS;
   File temp=new File(context.getCacheDir(),"render-"+java.util.UUID.randomUUID());if(!temp.mkdirs())throw new IOException("Cache indisponible");
   File exportDir=new File(context.getFilesDir(),"exports");exportDir.mkdirs();
   File finalFile=new File(exportDir,(preview?"Apercu-":"Sync30-")+System.currentTimeMillis()+".mp4");
@@ -239,19 +239,20 @@ final class MediaPipeline {
   PowerManager.WakeLock lock=((PowerManager)context.getSystemService(Context.POWER_SERVICE)).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"Sync30:render");
   try{
    lock.acquire(45*60*1000L);thermal(cancel);progress.report(2,"Décodage audio local");
-   PCM pcm=audio(audio,spec,cancel);float[] samples=pcm.mono();
-   if(preview)samples=java.util.Arrays.copyOf(samples,seconds*16000);
+   PCM pcm=audio(audio,spec.audioStart,seconds,cancel);float[] samples=pcm.mono();
    retriever.setDataSource(context,video);long start=spec.videoStart*1000000L;
    Bitmap first=retriever.getFrameAtTime(start,MediaMetadataRetriever.OPTION_CLOSEST);
    if(first==null)throw new IOException("Première image illisible");
-   double scale=Math.min(1,Math.min(1920.0/Math.max(first.getWidth(),first.getHeight()),1080.0/Math.min(first.getWidth(),first.getHeight())));
+   int heightLimit=context.getSharedPreferences(Updates.PREFS,0).getBoolean("export720",false)?720:1080;
+   double scale=Math.min(1,Math.min((heightLimit*16.0/9)/Math.max(first.getWidth(),first.getHeight()),(double)heightLimit/Math.min(first.getWidth(),first.getHeight())));
    int w=Math.max(2,((int)(first.getWidth()*scale)/2)*2),h=Math.max(2,((int)(first.getHeight()*scale)/2)*2);first.recycle();
    MediaFormat f=MediaFormat.createVideoFormat("video/avc",w,h);
    f.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible);
    f.setInteger(MediaFormat.KEY_BIT_RATE,Math.min(8000000,Math.max(1000000,w*h*4)));
    f.setInteger(MediaFormat.KEY_FRAME_RATE,ClipSpec.FPS);f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL,1);
    progress.report(5,"Extraction neuronale de la voix");
-   try(MuseTalk model=new MuseTalk(models,samples);Encoder encoder=new Encoder("video/avc",f,videoOnly)){
+   try(MuseTalk model=new MuseTalk(models,samples,context.getSharedPreferences(Updates.PREFS,0).getBoolean("eco",false)?1:3);Encoder encoder=new Encoder("video/avc",f,videoOnly)){
+    int[] yuvPixels=new int[w*h];
     Rect old=null;
     for(int i=0;i<frames;i++){
      thermal(cancel);Bitmap raw=retriever.getFrameAtTime(start+spec.pts(i),MediaMetadataRetriever.OPTION_CLOSEST);
@@ -276,7 +277,7 @@ final class MediaPipeline {
       }finally{if(generated!=null)generated.recycle();if(crop!=cut)crop.recycle();if(cut!=frame)cut.recycle();}
       int input=encoder.input(cancel);
       Image img=encoder.codec.getInputImage(input);if(img==null)throw new IOException("Encodeur vidéo flexible non disponible");
-      try{writeYuv(img,frame);}finally{img.close();}
+      try{writeYuv(img,frame,yuvPixels);}finally{img.close();}
       encoder.codec.queueInputBuffer(input,0,w*h*3/2,spec.pts(i),0);encoder.drain(0);
       progress.report(8+(int)(82L*(i+1)/frames),"IA MuseTalk : "+(i+1)+"/"+frames+" images");
      }finally{frame.recycle();}
@@ -284,7 +285,6 @@ final class MediaPipeline {
     encoder.finish(seconds*1000000L,cancel);
    }
    progress.report(93,"Encodage de la bande sonore");
-   if(preview){PCM trimmed=new PCM(pcm.rate,seconds);System.arraycopy(pcm.stereo,0,trimmed.stereo,0,trimmed.stereo.length);pcm=trimmed;}
    audioEncode(pcm,audioOnly,cancel);
    progress.report(97,"Assemblage MP4");combine(videoOnly,audioOnly,partial,seconds*1000000L,cancel);
    // Publish only after both streams and complete render succeeded.
