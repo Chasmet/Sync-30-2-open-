@@ -1,14 +1,15 @@
 name: Android offline neural validation
 on:
   push:
-    branches: [android-development]
-    paths: ['.github/workflows/android-offline.yml','app/src/androidTest/**','tools/test_android_offline.sh','app/src/main/java/fr/chk/sync30open/MediaPipeline.java','app/src/main/java/fr/chk/sync30open/MuseTalk.java','app/src/main/java/fr/chk/sync30open/RenderService.java','app/src/main/java/fr/chk/sync30open/MainActivity.java','app/src/main/AndroidManifest.xml','app/src/main/java/fr/chk/sync30open/ClipSpec.java','app/src/test/**']
+    branches: [android-development, fix-lipsync-quality-20261129]
+    paths: ['.github/workflows/android-offline.yml','app/src/androidTest/**','tools/test_android_offline.sh','app/src/main/java/fr/chk/sync30open/MediaPipeline.java','app/src/main/java/fr/chk/sync30open/MuseTalk.java','app/src/main/java/fr/chk/sync30open/RenderService.java','app/src/main/java/fr/chk/sync30open/MainActivity.java','app/src/main/AndroidManifest.xml','app/src/main/java/fr/chk/sync30open/ClipSpec.java','app/src/test/**','app/src/main/java/fr/chk/sync30open/FaceBlend.java']
   workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: sync30-offline-validation-${{ github.ref }}
+  group: sync30-offline-validation-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   offline:

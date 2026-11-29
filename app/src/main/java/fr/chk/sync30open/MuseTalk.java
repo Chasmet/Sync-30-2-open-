@@ -11,6 +11,7 @@ final class MuseTalk implements AutoCloseable {
  private static final OrtEnvironment ENV=OrtEnvironment.getEnvironment();
  private OrtSession encoder,predictor,decoder;
  private float[] hidden;
+ private long encodeNs,predictNs,decodeNs;private int synthesized;
  private final int[] pixels=new int[256*256];
  private final float[] image=new float[3*256*256],prompt=new float[50*384];
  private static OrtSession open(File f,int threads)throws OrtException {
@@ -63,26 +64,32 @@ final class MuseTalk implements AutoCloseable {
    }
   }finally{for(OnnxTensor tensor:inputs.values())tensor.close();}
  }
- Bitmap synthesize(Bitmap crop,int frame,int totalFrames)throws Exception{
+ Bitmap synthesize(Bitmap crop,int frame,int totalFrames,float[] alpha)throws Exception{
+  if(alpha==null||alpha.length!=pixels.length)throw new IOException("Masque facial incompatible");
   crop.getPixels(pixels,0,256,0,0,256,256);
   for(int i=0;i<pixels.length;i++){int p=pixels[i];image[i]=((p>>16)&255)/127.5f-1;image[pixels.length+i]=((p>>8)&255)/127.5f-1;image[2*pixels.length+i]=(p&255)/127.5f-1;}
+  long t=System.nanoTime();
   float[] latent=run(encoder,new String[]{"image"},new float[][]{image},new long[][]{{1,3,256,256}},8*32*32);
+  encodeNs+=System.nanoTime()-t;
   Arrays.fill(prompt,0f);
   int start=frame*2-4;
-  for(int j=0;j<10;j++){int t=start+j;if(t>=0&&t<totalFrames*2)System.arraycopy(hidden,t*5*384,prompt,j*5*384,5*384);}
+  for(int j=0;j<10;j++){int audioIndex=start+j;if(audioIndex>=0&&audioIndex<totalFrames*2)System.arraycopy(hidden,audioIndex*5*384,prompt,j*5*384,5*384);}
+  t=System.nanoTime();
   float[] pred=run(predictor,new String[]{"latent","prompt"},new float[][]{latent,prompt},new long[][]{{1,8,32,32},{1,50,384}},4*32*32);
+  predictNs+=System.nanoTime()-t;
+  t=System.nanoTime();
   float[] rgb=run(decoder,new String[]{"latent"},new float[][]{pred},new long[][]{{1,4,32,32}},3*256*256);
-  // Feathered lower-face compositing. The neural network, not this mask, creates the lip motion.
+  decodeNs+=System.nanoTime()-t;synthesized++;
+  // Blend only inside the detected face oval, with the original upper face intact.
   for(int i=0;i<pixels.length;i++){
-   int x=i%256,y=i/256;
-   float edge=Math.min(Math.min(x,255-x),255-y);
-   float alpha=Math.max(0,Math.min(1,Math.min(edge/24f,(y-104)/32f)));
-   pixels[i]=((int)(alpha*255)<<24)|(clamp(rgb[i])<<16)|(clamp(rgb[i+pixels.length])<<8)|clamp(rgb[i+2*pixels.length]);
+   pixels[i]=(Math.round(alpha[i]*255)<<24)|(clamp(rgb[i])<<16)|(clamp(rgb[i+pixels.length])<<8)|clamp(rgb[i+2*pixels.length]);
   }
   return Bitmap.createBitmap(pixels,256,256,Bitmap.Config.ARGB_8888);
  }
  private static int clamp(float f){return Math.max(0,Math.min(255,Math.round(f*255)));}
  @Override public void close(){
+  if(synthesized>0)android.util.Log.i("Sync30Profile","Neural frames="+synthesized+" encode_ms="+encodeNs/1000000L/synthesized+" unet_ms="+predictNs/1000000L/synthesized+" decode_ms="+decodeNs/1000000L/synthesized);
+  synthesized=0;
   for(OrtSession s:new OrtSession[]{decoder,predictor,encoder})if(s!=null)try{s.close();}catch(Exception ignored){}
   decoder=predictor=encoder=null;hidden=null;
  }
